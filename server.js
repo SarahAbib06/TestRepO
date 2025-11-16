@@ -6,6 +6,7 @@ import { Server } from 'socket.io';
 
 import connectDB from './src/config/db.js';
 
+import setupVideoCall from './src/socket/videoCall.js'; // ← wagi il importe la fonction yellan dans videoCall.js
 
 dotenv.config();
 
@@ -42,7 +43,10 @@ io.on('connection', (socket) => {
   });
 });
 
-const PORT = process.env.PORT || 7000;
+
+setupVideoCall(io); // ici j'ai appelé la fonction setupVideoCall tinna que j'ai i videoCall.js
+
+const PORT = process.env.PORT || 5000; //ici j'ai mis 5000 au lieu de 7000
 httpServer.listen(PORT, () => {
   console.log(`Server running on port ${PORT}`);
 });
