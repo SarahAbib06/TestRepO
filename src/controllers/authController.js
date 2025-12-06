@@ -32,7 +32,7 @@ const sendLoginAlertEmail = async (user, req, email) => {
   const parser = new UAParser(userAgent);
   const result = parser.getResult();
   const deviceInfo = `${result.browser.name || 'Inconnu'} ${result.browser.version?.split('.')[0] || ''} on ${result.os.name || 'Inconnu'} ${result.os.version?.split('.')[0] || ''}`.trim();
-  // let location = 'Localisation inconnue';
+  let location = 'Localisation inconnue';
   try {
     const geo = await axios.get(`http://ip-api.com/json/${ip}`, { timeout: 5000 });
     if (geo.data.status === 'success') {
@@ -48,6 +48,7 @@ const sendLoginAlertEmail = async (user, req, email) => {
       <p>Quelqu'un s'est connecté à votre compte Owly.</p>
       <hr style="margin:20px 0;">
       <p><strong>Appareil :</strong> ${deviceInfo}</p>
+      <p><strong>Localisation :</strong> ${location}</p>
       <p><strong>Heure :</strong> ${loginTime}</p>
       <hr style="margin:20px 0;">
       <p style="color:#d32f2f;">Si ce n'était pas vous, changez votre mot de passe immédiatement !</p>

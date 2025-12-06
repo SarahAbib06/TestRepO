@@ -70,6 +70,7 @@ export const uploadProfilePicture = async (req, res) => {
             else resolve(result);
           }
         );
+
         streamifier.createReadStream(buffer).pipe(stream);
       });
     };
