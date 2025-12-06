@@ -21,10 +21,11 @@ import reactionRoutes from "./src/routes/reactionRoutes.js";
 import searchRelationsRoutes from "./src/routes/searchRelationsRoutes.js";
 import userRoutes from "./src/routes/userRoutes.js";
 import relationRoutes from "./src/routes/relation.js";
+import testAuthRoutes from './src/routes/testAuth.js';
 
 // 🔹 Sockets
 import setupVideoCall from "./src/socket/videoCall.js";
-import setupGroupVideoCall from "./src/socket/groupVideoCall.js";
+//import setupGroupVideoCall from "./src/socket/groupVideoCall.js";
 import { configureChatSockets } from "./src/socket/chatSocket.js";
 
 // 🔹 Participants
@@ -89,7 +90,7 @@ app.set("io", io);
 
 // 🔹 Configurer les sockets
 setupVideoCall(io);        // Appels vidéo 1-to-1
-setupGroupVideoCall(io);   // Appels vidéo de groupe
+//setupGroupVideoCall(io);  //  Appels vidéo de groupe
 configureChatSockets(io);  // Chat instantané
 
 // 🔹 Nettoyage des participants orphelins
@@ -105,6 +106,7 @@ configureChatSockets(io);  // Chat instantané
 // 🔹 Routes API
 app.get("/", (req, res) => res.json({ message: "Owly API is running" }));
 app.use("/api/auth", authRoutes);
+app.use('/api/test-auth', testAuthRoutes);
 app.use("/api/messages", messageRoutes);
 app.use("/api/reactions", reactionRoutes);
 app.use("/api/conversations", conversationRoutes);
