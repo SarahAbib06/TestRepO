@@ -13,7 +13,7 @@ export const searchUsers = async (req, res) => {
 
     const users = await User.find({
       username: { $regex: username, $options: 'i' },
-      _id: { $ne: req.user.id }
+      _id: { $ne: req.user._id }
     }).select('username profilePicture status');
 
     res.json(users);
@@ -36,8 +36,8 @@ export const getUserProfile = async (req, res) => {
 
     const relation = await Relation.findOne({
       $or: [
-        { userId: req.user.id, contactId: req.params.userId },
-        { userId: req.params.userId, contactId: req.user.id }
+        { userId: req.user._id, contactId: req.params.userId },
+        { userId: req.params.userId, contactId: req.user._id }
       ]
     });
 
@@ -55,6 +55,7 @@ export const getUserProfile = async (req, res) => {
 export const sendInvitation = async (req, res) => {
   try {
     const { contactId } = req.body;
+    const userId = req.user._id; // 🆕 Utiliser _id au lieu de id
 
     if (!contactId) {
       return res.status(400).json({ message: 'contactId est requis' });
@@ -66,7 +67,7 @@ export const sendInvitation = async (req, res) => {
     }
 
     const existingRelation = await Relation.findOne({
-      userId: req.user.id,
+      userId: userId,
       contactId: contactId
     });
 
@@ -75,7 +76,7 @@ export const sendInvitation = async (req, res) => {
     }
 
     const relation = new Relation({
-      userId: req.user.id,
+      userId: userId,
       contactId: contactId,
       status: 'pending'
     });
@@ -104,14 +105,45 @@ export const acceptInvitation = async (req, res) => {
       return res.status(404).json({ message: 'Invitation non trouvée' });
     }
 
-    if (relation.contactId.toString() !== req.user.id) {
+    if (relation.contactId.toString() !== req.user._id.toString()) {
       return res.status(403).json({ message: 'Non autorisé' });
     }
 
     relation.status = 'accepted';
     await relation.save();
 
-    res.json({ message: 'Invitation acceptée', relation });
+    // 🆕 CRÉER AUTOMATIQUEMENT UNE CONVERSATION PRIVÉE
+    const Conversation = (await import('../models/Conversation.js')).default;
+    const Participants = (await import('../models/Participants.js')).default;
+    
+    const existingConversation = await Conversation.findOne({
+      Id_participant: { $all: [relation.userId, relation.contactId] },
+      type: "private",
+    });
+
+    let conversation = existingConversation;
+    if (!existingConversation) {
+      conversation = await Conversation.create({
+        Id_participant: [relation.userId, relation.contactId],
+        type: "private",
+        createdBy: relation.userId,
+      });
+
+      await Participants.create([
+        {
+          Id_User: relation.userId,
+          Id_Conversation: conversation._id,
+          Role: "membre",
+        },
+        {
+          Id_User: relation.contactId,
+          Id_Conversation: conversation._id,
+          Role: "membre",
+        },
+      ]);
+    }
+
+    res.json({ message: 'Invitation acceptée', relation, conversation });
   } catch (error) {
     console.error('Erreur acceptation:', error);
     res.status(500).json({ message: 'Erreur serveur' });
@@ -122,7 +154,7 @@ export const acceptInvitation = async (req, res) => {
 export const getPendingInvitations = async (req, res) => {
   try {
     const invitations = await Relation.find({
-      contactId: req.user.id,
+      contactId: req.user._id,
       status: 'pending'
     }).populate('userId', 'username profilePicture');
 
@@ -138,8 +170,8 @@ export const getContacts = async (req, res) => {
   try {
     const relations = await Relation.find({
       $or: [
-        { userId: req.user.id },
-        { contactId: req.user.id }
+        { userId: req.user._id },
+        { contactId: req.user._id }
       ],
       status: 'accepted'
     })
@@ -147,7 +179,7 @@ export const getContacts = async (req, res) => {
     .populate('contactId', 'username profilePicture status');
 
     const contacts = relations.map(relation => {
-      const isUser = relation.userId._id.toString() === req.user.id;
+      const isUser = relation.userId._id.toString() === req.user._id.toString();
       return {
         _id: relation._id,
         contact: isUser ? relation.contactId : relation.userId,
@@ -175,8 +207,8 @@ export const blockUser = async (req, res) => {
     // Vérifier si une relation existe déjà
     let relation = await Relation.findOne({
       $or: [
-        { userId: req.user.id, contactId: contactId },
-        { userId: contactId, contactId: req.user.id }
+        { userId: req.user._id, contactId: contactId },
+        { userId: contactId, contactId: req.user._id }
       ]
     });
 
@@ -184,7 +216,7 @@ export const blockUser = async (req, res) => {
       relation.status = 'blocked';
     } else {
       relation = new Relation({
-        userId: req.user.id,
+        userId: req.user._id,
         contactId: contactId,
         status: 'blocked'
       });
@@ -216,7 +248,7 @@ export const cancelInvitation = async (req, res) => {
     }
 
     // Vérifier que l'utilisateur est bien l'expéditeur de l'invitation
-    if (relation.userId.toString() !== req.user.id) {
+    if (relation.userId.toString() !== req.user._id.toString()) {
       return res.status(403).json({ message: 'Non autorisé' });
     }
 
@@ -246,7 +278,7 @@ export const removeContact = async (req, res) => {
     }
 
     // Vérifier que l'utilisateur fait partie de la relation
-    if (relation.userId.toString() !== req.user.id && relation.contactId.toString() !== req.user.id) {
+    if (relation.userId.toString() !== req.user._id.toString() && relation.contactId.toString() !== req.user._id.toString()) {
       return res.status(403).json({ message: 'Non autorisé' });
     }
 

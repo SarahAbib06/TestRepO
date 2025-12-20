@@ -100,10 +100,14 @@ export default function setupVideoCall(io) {
           if (!otherParticipantId) {
             return socket.emit("call-error", { message: "Participant non trouvé" });
           }
+          // ⚠️ IMPORTANT: Convertir en string car c'est un ObjectId de MongoDB
+          otherParticipantId = otherParticipantId.toString();
         } else if (conversation.type === "group") {
           // Pour les groupes, on pourrait gérer les appels de groupe
           return socket.emit("call-error", { message: "Les appels de groupe ne sont pas encore supportés" });
         }
+
+        console.log("🔍 Debug - Participants:", { userId, otherParticipantId, usersConnected: Object.keys(users) });
 
         // Vérifier si l'autre participant est connecté
         const targetSocketId = users[otherParticipantId];
@@ -137,10 +141,10 @@ export default function setupVideoCall(io) {
     });
 
     // 🔹 ÉVÉNEMENT POUR RÉPONDRE À UN APPEL
-    socket.on("answer-call", async ({ conversationId, fromUserId }) => {
+    socket.on("answer-call", async ({ conversationId, toUserId }) => {
       try {
         const userId = socket.userId;
-        const targetSocket = users[fromUserId];
+        const targetSocket = users[toUserId];
         
         if (targetSocket) {
           io.to(targetSocket).emit("call-answered", {
@@ -148,7 +152,7 @@ export default function setupVideoCall(io) {
             fromUsername: socket.username,
             conversationId
           });
-          console.log("✅ Appel accepté:", { fromUserId, toUserId: userId });
+          console.log("✅ Appel accepté:", { fromUserId: userId, toUserId });
         }
       } catch (error) {
         console.error("❌ Erreur answer-call:", error);
@@ -156,9 +160,9 @@ export default function setupVideoCall(io) {
     });
 
     // 🔹 ÉVÉNEMENT POUR REFUSER UN APPEL
-    socket.on("reject-call", ({ conversationId, fromUserId }) => {
+    socket.on("reject-call", ({ conversationId, toUserId }) => {
       const userId = socket.userId;
-      const targetSocket = users[fromUserId];
+      const targetSocket = users[toUserId];
       
       if (targetSocket) {
         io.to(targetSocket).emit("call-rejected", {
@@ -166,7 +170,7 @@ export default function setupVideoCall(io) {
           fromUsername: socket.username,
           conversationId
         });
-        console.log("❌ Appel refusé:", { fromUserId, toUserId: userId });
+        console.log("❌ Appel refusé:", { fromUserId: userId, toUserId });
       }
     });
 
@@ -186,9 +190,9 @@ export default function setupVideoCall(io) {
     });
 
     // 🔹 OFFER (WebRTC)
-    socket.on("offer", ({ conversationId, sdp, fromUserId }) => {
+    socket.on("offer", ({ conversationId, sdp, toUserId }) => {
       const userId = socket.userId;
-      const targetSocket = users[fromUserId];
+      const targetSocket = users[toUserId];
       if (targetSocket) {
         io.to(targetSocket).emit("offer", { 
           fromUserId: userId, 
@@ -196,16 +200,16 @@ export default function setupVideoCall(io) {
           conversationId,
           sdp 
         });
-        console.log("📤 Offer envoyé à:", fromUserId);
+        console.log("📤 Offer envoyé à:", toUserId);
       } else {
         socket.emit("call-error", { message: "Utilisateur cible non connecté" });
       }
     });
 
     // 🔹 ANSWER (WebRTC)
-    socket.on("answer", ({ conversationId, sdp, fromUserId }) => {
+    socket.on("answer", ({ conversationId, sdp, toUserId }) => {
       const userId = socket.userId;
-      const targetSocket = users[fromUserId];
+      const targetSocket = users[toUserId];
       if (targetSocket) {
         io.to(targetSocket).emit("answer", { 
           sdp, 
@@ -213,14 +217,14 @@ export default function setupVideoCall(io) {
           fromUsername: socket.username,
           conversationId 
         });
-        console.log("📥 Answer envoyé à:", fromUserId);
+        console.log("📥 Answer envoyé à:", toUserId);
       }
     });
 
     // 🔹 ICE CANDIDATE (WebRTC)
-    socket.on("ice-candidate", ({ conversationId, candidate, fromUserId }) => {
+    socket.on("ice-candidate", ({ conversationId, candidate, toUserId }) => {
       const userId = socket.userId;
-      const targetSocket = users[fromUserId];
+      const targetSocket = users[toUserId];
       if (targetSocket) {
         io.to(targetSocket).emit("ice-candidate", { 
           candidate, 
@@ -232,9 +236,9 @@ export default function setupVideoCall(io) {
     });
 
     // 🔹 Raccrocher
-    socket.on("hang-up", ({ conversationId, fromUserId }) => {
+    socket.on("hang-up", ({ conversationId, toUserId }) => {
       const userId = socket.userId;
-      const targetSocket = users[fromUserId];
+      const targetSocket = users[toUserId];
       if (targetSocket) {
         io.to(targetSocket).emit("hang-up", { 
           fromUserId: userId,
@@ -248,7 +252,7 @@ export default function setupVideoCall(io) {
         currentSharer = null;
       }
       
-      console.log("📴 Appel raccroché:", { fromUserId: userId, toUserId: fromUserId });
+      console.log("📴 Appel raccroché:", { fromUserId: userId, toUserId });
     });
 
     // 🔹 Partage d'écran : Start
