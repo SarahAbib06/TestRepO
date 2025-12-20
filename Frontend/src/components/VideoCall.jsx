@@ -3,18 +3,13 @@ import { useEffect, useRef, useState } from "react";
 import { useAppel } from "../context/AppelContext";
 import { useAuth } from "../hooks/useAuth";
 
-const SIGNALING_SERVER = "http://localhost:5000";
-
 export default function VideoCall() {
   const { user } = useAuth();
-  const { currentCall, endCall, socket: globalSocket, setCurrentCall, stopRingtone, callType } = useAppel();
+  const { currentCall, endCall, socket: globalSocket, callType, stopRingtone } = useAppel();
   
-  const [status, setStatus] = useState(currentCall?.isInitiator ? "Appel en cours..." : "Appel accepté");
+  const [status, setStatus] = useState("Initialisation...");
   const [isMuted, setIsMuted] = useState(false);
   const [cameraOff, setCameraOff] = useState(false);
-  const [isSharing, setIsSharing] = useState(false);
-  const [isRemoteSharing, setIsRemoteSharing] = useState(false);
-  const [callDuration, setCallDuration] = useState(0);
   const [isPeerConnected, setIsPeerConnected] = useState(false);
 
   const pcRef = useRef(null);
@@ -22,42 +17,18 @@ export default function VideoCall() {
   const remoteVideoRef = useRef(null);
   const localStreamRef = useRef(null);
   const remoteStreamRef = useRef(new MediaStream());
-  const durationIntervalRef = useRef(null);
   const pendingIceCandidatesRef = useRef([]);
   const isInitializedRef = useRef(false);
 
-  // Si pas d'appel en cours ou pas vidéo, ne rien afficher
   if (!currentCall || callType !== 'video') {
     return null;
   }
 
-  const formatDuration = (seconds) => {
-    const mins = Math.floor(seconds / 60);
-    const secs = seconds % 60;
-    return `${mins.toString().padStart(2, "0")}:${secs.toString().padStart(2, "0")}`;
-  };
-
-  const startCallTimer = () => {
-    if (durationIntervalRef.current) {
-      clearInterval(durationIntervalRef.current);
-    }
-    durationIntervalRef.current = setInterval(() => {
-      setCallDuration(prev => prev + 1);
-    }, 1000);
-  };
-
   const cleanupResources = () => {
-    console.log("🔴 Nettoyage des ressources...");
+    console.log("🔴 Cleanup ressources");
     
-    if (durationIntervalRef.current) {
-      clearInterval(durationIntervalRef.current);
-      durationIntervalRef.current = null;
-    }
-
     if (localStreamRef.current) {
-      localStreamRef.current.getTracks().forEach(track => {
-        track.stop();
-      });
+      localStreamRef.current.getTracks().forEach(track => track.stop());
       localStreamRef.current = null;
     }
 
@@ -66,748 +37,378 @@ export default function VideoCall() {
       pcRef.current = null;
     }
 
-    if (localVideoRef.current) {
-      localVideoRef.current.srcObject = null;
-    }
-    if (remoteVideoRef.current) {
-      remoteVideoRef.current.srcObject = null;
-    }
+    if (localVideoRef.current) localVideoRef.current.srcObject = null;
+    if (remoteVideoRef.current) remoteVideoRef.current.srcObject = null;
 
     pendingIceCandidatesRef.current = [];
     isInitializedRef.current = false;
   };
 
   const handleEndCall = () => {
-    console.log("📞 Raccrochage de l'appel...");
-    
-    if (globalSocket?.connected) {
+    console.log("📞 Fin appel");
+    if (globalSocket?.connected && currentCall?.targetUserId) {
       globalSocket.emit("hang-up", {
         conversationId: currentCall.conversation?._id,
         toUserId: currentCall.targetUserId
       });
     }
-    
     cleanupResources();
     stopRingtone();
     endCall();
   };
 
-  const toggleMute = () => {
-    if (!localStreamRef.current) return;
-    const audioTracks = localStreamRef.current.getAudioTracks();
-    if (audioTracks.length > 0) {
-      const newMuteState = !audioTracks[0].enabled;
-      audioTracks.forEach(track => {
-        track.enabled = newMuteState;
-      });
-      setIsMuted(!newMuteState);
-      
-      if (globalSocket?.connected && currentCall?.targetUserId) {
-        globalSocket.emit("toggle-audio", {
-          conversationId: currentCall.conversation?._id,
-          toUserId: currentCall.targetUserId,
-          isAudioOn: newMuteState
-        });
-      }
-    }
-  };
-
-  const toggleCamera = () => {
-    if (!localStreamRef.current) return;
-    const videoTracks = localStreamRef.current.getVideoTracks();
-    if (videoTracks.length > 0) {
-      const newCameraState = !videoTracks[0].enabled;
-      videoTracks.forEach(track => {
-        track.enabled = newCameraState;
-      });
-      setCameraOff(!newCameraState);
-      
-      if (globalSocket?.connected && currentCall?.targetUserId) {
-        globalSocket.emit("toggle-video", {
-          conversationId: currentCall.conversation?._id,
-          toUserId: currentCall.targetUserId,
-          isVideoOn: newCameraState
-        });
-      }
-    }
-  };
-
-  const startScreenShare = async () => {
-    try {
-      const screenStream = await navigator.mediaDevices.getDisplayMedia({
-        video: true,
-        audio: false
-      });
-
-      const videoSender = pcRef.current?.getSenders().find((s) => s.track?.kind === "video");
-      if (videoSender && pcRef.current) {
-        await videoSender.replaceTrack(screenStream.getVideoTracks()[0]);
-      }
-
-      if (localStreamRef.current) {
-        localStreamRef.current.getTracks().forEach(track => track.stop());
-      }
-      localStreamRef.current = screenStream;
-      
-      if (localVideoRef.current) {
-        localVideoRef.current.srcObject = screenStream;
-      }
-
-      setIsSharing(true);
-      setCameraOff(false);
-      setStatus("Partage d'écran actif");
-
-      if (globalSocket?.connected && currentCall?.targetUserId) {
-        globalSocket.emit("start-screen-share", {
-          conversationId: currentCall.conversation?._id,
-          toUserId: currentCall.targetUserId
-        });
-      }
-
-      screenStream.getVideoTracks()[0].onended = () => {
-        stopScreenShare();
-      };
-
-    } catch (err) {
-      console.error("Erreur partage écran:", err);
-      setStatus("Partage annulé");
-    }
-  };
-
-  const stopScreenShare = async () => {
-    try {
-      const cameraStream = await navigator.mediaDevices.getUserMedia({
-        video: { width: { ideal: 1280 }, height: { ideal: 720 } },
-        audio: true
-      });
-
-      const videoSender = pcRef.current?.getSenders().find((s) => s.track?.kind === "video");
-      if (videoSender && pcRef.current) {
-        await videoSender.replaceTrack(cameraStream.getVideoTracks()[0]);
-      }
-
-      if (localStreamRef.current) {
-        localStreamRef.current.getTracks().forEach(track => track.stop());
-      }
-
-      localStreamRef.current = cameraStream;
-      if (localVideoRef.current) {
-        localVideoRef.current.srcObject = cameraStream;
-      }
-
-      setIsSharing(false);
-      setStatus("Retour à la caméra");
-
-      if (globalSocket?.connected && currentCall?.targetUserId) {
-        globalSocket.emit("stop-screen-share", {
-          conversationId: currentCall.conversation?._id,
-          toUserId: currentCall.targetUserId
-        });
-      }
-
-    } catch (error) {
-      console.error("Erreur retour caméra:", error);
-    }
-  };
-
   const createPeerConnection = () => {
-    try {
-      console.log("🔗 Création de PeerConnection...");
-      
-      const pc = new RTCPeerConnection({
-        iceServers: [
-          { urls: "stun:stun.l.google.com:19302" },
-          { urls: "stun:stun1.l.google.com:19302" },
-          { urls: "stun:stun2.l.google.com:19302" }
-        ]
+    console.log("🔗 Création PeerConnection");
+    
+    const pc = new RTCPeerConnection({
+      iceServers: [
+        { urls: "stun:stun.l.google.com:19302" },
+        { urls: "stun:stun1.l.google.com:19302" },
+        { urls: "stun:stun2.l.google.com:19302" },
+        { urls: "stun:stun3.l.google.com:19302" },
+        { urls: "stun:stun4.l.google.com:19302" }
+      ]
+    });
+    
+    // Ajouter les tracks locaux
+    if (localStreamRef.current) {
+      localStreamRef.current.getTracks().forEach((track) => {
+        pc.addTrack(track, localStreamRef.current);
+        console.log("✅ Track local ajouté:", track.kind, "- ID:", track.id);
       });
-      
-      pcRef.current = pc;
+    }
 
-      // Configurer le stream distant
+    // Écouter les tracks distantes
+    pc.ontrack = (event) => {
+      console.log("🎬 *** TRACK DISTANT REÇU ***", event.track.kind);
+      if (event.streams && event.streams[0]) {
+        remoteStreamRef.current.getTracks().forEach(t => remoteStreamRef.current.removeTrack(t));
+        event.streams[0].getTracks().forEach(t => {
+          console.log("➕ Ajout track distant:", t.kind);
+          remoteStreamRef.current.addTrack(t);
+        });
+      }
       if (remoteVideoRef.current) {
         remoteVideoRef.current.srcObject = remoteStreamRef.current;
       }
+      setIsPeerConnected(true);
+      setStatus(`✅ Connecté avec ${currentCall.targetUsername}`);
+      console.log("🎉 PeerConnection ÉTABLIE - vidéo distante REÇUE");
+    };
 
-      // Écouter les tracks distantes
-      pc.ontrack = (event) => {
-        console.log("🎬 Track distant reçue:", event.track.kind);
-        
-        if (event.streams && event.streams[0]) {
-          // Nettoyer les anciennes tracks
-          remoteStreamRef.current.getTracks().forEach(track => {
-            remoteStreamRef.current.removeTrack(track);
-          });
-          
-          // Ajouter les nouvelles tracks
-          event.streams[0].getTracks().forEach((track) => {
-            console.log("➕ Ajout track distant:", track.kind);
-            remoteStreamRef.current.addTrack(track);
-          });
-          
-          // Mettre à jour la source vidéo
-          if (remoteVideoRef.current) {
-            remoteVideoRef.current.srcObject = remoteStreamRef.current;
-          }
-          
-          setIsPeerConnected(true);
-          console.log("✅ PeerConnection établie - Stream distant prêt");
-          setStatus(`Connecté avec ${currentCall.targetUsername || "Utilisateur"}`);
-        }
-      };
-
-      // Ajouter les tracks locales
-      if (localStreamRef.current) {
-        localStreamRef.current.getTracks().forEach((track) => {
-          const sender = pc.addTrack(track, localStreamRef.current);
-          console.log("🎤 Track locale ajoutée:", track.kind);
-        });
-      }
-
-      // Gestion ICE candidates
-      pc.onicecandidate = (event) => {
-        if (event.candidate && socketRef.current?.connected && currentCall?.targetUserId) {
-          console.log("🧊 ICE candidate généré:", event.candidate.type);
-          
-          socketRef.current.emit("ice-candidate", {
+    // ICE candidates
+    pc.onicecandidate = (event) => {
+      if (event.candidate) {
+        console.log("🧊 ICE candidate généré:", event.candidate.candidate.split(" ")[0]);
+        if (globalSocket?.connected && currentCall?.targetUserId) {
+          globalSocket.emit("ice-candidate", {
             conversationId: currentCall.conversation?._id,
             candidate: event.candidate,
-            fromUserId: user?._id
+            toUserId: currentCall.targetUserId
           });
-        } else if (!event.candidate) {
-          console.log("✅ Fin de la collecte ICE");
         }
-      };
-
-      // Suivi de l'état ICE
-      pc.oniceconnectionstatechange = () => {
-        console.log("🔄 ICE state:", pc.iceConnectionState);
-        
-        if (pc.iceConnectionState === "connected" || pc.iceConnectionState === "completed") {
-          setIsPeerConnected(true);
-          startCallTimer();
-          setStatus(`Connecté avec ${currentCall.targetUsername || "Utilisateur"}`);
-        } else if (pc.iceConnectionState === "disconnected") {
-          setIsPeerConnected(false);
-          setStatus("Connexion instable...");
-        } else if (pc.iceConnectionState === "failed") {
-          console.error("❌ ICE connection failed");
-          setIsPeerConnected(false);
-          setStatus("Échec de connexion");
-        }
-      };
-
-      console.log("✅ PeerConnection créée avec succès");
-      return pc;
-
-    } catch (error) {
-      console.error("❌ Erreur création PeerConnection:", error);
-      throw error;
-    }
-  };
-
-  const processPendingIceCandidates = async () => {
-    if (!pcRef.current || !pcRef.current.remoteDescription) {
-      console.log("⏳ Pas de remoteDescription pour traiter les ICE candidates");
-      return;
-    }
-    
-    console.log("🔄 Traitement de", pendingIceCandidatesRef.current.length, "ICE candidates en attente");
-    
-    while (pendingIceCandidatesRef.current.length > 0) {
-      const candidate = pendingIceCandidatesRef.current.shift();
-      try {
-        await pcRef.current.addIceCandidate(new RTCIceCandidate(candidate));
-        console.log("✅ ICE candidate traité (en attente)");
-      } catch (error) {
-        console.error("❌ Erreur traitement ICE candidate en attente:", error);
+      } else {
+        console.log("✅ Fin de la collecte ICE");
       }
-    }
+    };
+
+    // Signaling state change
+    pc.onsignalingstatechange = () => {
+      console.log("🔵 Signaling state:", pc.signalingState);
+    };
+
+    // Connection state change
+    pc.onconnectionstatechange = () => {
+      console.log("🟢 Connection state:", pc.connectionState);
+      if (pc.connectionState === "failed") {
+        console.error("❌ Connection FAILED - Essai de reconnexion...");
+      }
+    };
+
+    // ICE state change - C'EST LE PLUS IMPORTANT
+    pc.oniceconnectionstatechange = () => {
+      const iceState = pc.iceConnectionState;
+      console.log("🟡 *** ICE CONNECTION STATE ***:", iceState);
+      
+      if (iceState === "connected" || iceState === "completed") {
+        console.log("✅✅✅ ICE CONNECTED - VIDEO DOIT MARCHER MAINTENANT");
+        setIsPeerConnected(true);
+      } else if (iceState === "checking") {
+        console.log("⏳ En train de vérifier les candidats...");
+        setStatus("Établissement connexion...");
+      } else if (iceState === "disconnected") {
+        console.log("⚠️ ICE disconnected");
+        setStatus("Connexion perdue...");
+      } else if (iceState === "failed") {
+        console.error("❌❌❌ ICE CONNECTION FAILED");
+        setStatus("Échec connexion - Vérifiez STUN servers");
+      } else if (iceState === "closed") {
+        console.log("❌ ICE closed");
+      }
+    };
+
+    // Gatherer state pour debug
+    pc.onicegatheringstatechange = () => {
+      console.log("🔹 ICE gathering state:", pc.iceGatheringState);
+    };
+
+    pcRef.current = pc;
+    console.log("🔗 PeerConnection créée et configurée");
+    return pc;
   };
 
-  // Écouter les événements socket
+  // Setup socket listeners
   useEffect(() => {
-    if (!globalSocket || !currentCall) {
-      console.log("⏳ En attente du socket global et de l'appel...");
-      return;
-    }
-
-    const socket = globalSocket;
-    console.log("🔗 Configuration des écouteurs socket...");
+    if (!globalSocket) return;
 
     const handleOffer = async ({ sdp, fromUserId }) => {
-      console.log("📨 OFFER reçue de:", fromUserId);
+      console.log("📨 OFFER reçu de:", fromUserId);
       
       if (!pcRef.current) {
-        console.log("🔗 Création PeerConnection (récepteur)...");
+        console.log("🔗 Création PeerConnection car pas encore créée");
         createPeerConnection();
       }
 
       try {
-        console.log("📥 Définition de remoteDescription...");
+        console.log("📥 Définition remoteDescription (OFFER)");
         await pcRef.current.setRemoteDescription(new RTCSessionDescription(sdp));
-        console.log("✅ RemoteDescription définie");
+        console.log("✅ RemoteDescription définie - SDP type:", sdp.type);
         
-        // Traiter les candidates en attente
-        await processPendingIceCandidates();
+        // Traiter TOUS les ICE candidates en attente
+        console.log(`🧊 Traitement de ${pendingIceCandidatesRef.current.length} ICE candidates en attente`);
+        let addedCount = 0;
+        for (const candidate of pendingIceCandidatesRef.current) {
+          try {
+            await pcRef.current.addIceCandidate(new RTCIceCandidate(candidate));
+            addedCount++;
+          } catch (e) {
+            console.warn("⚠️ Erreur ajout ICE en attente:", e.message);
+          }
+        }
+        console.log(`✅ ${addedCount}/${pendingIceCandidatesRef.current.length} ICE candidates ajoutés`);
+        pendingIceCandidatesRef.current = [];
         
-        // Créer et envoyer la réponse
-        console.log("📤 Création de answer...");
+        console.log("📤 Création ANSWER");
         const answer = await pcRef.current.createAnswer();
         await pcRef.current.setLocalDescription(answer);
         
-        console.log("📤 Envoi de ANSWER à:", fromUserId);
-        
-        socket.emit("answer", {
+        console.log("📤 Envoi ANSWER");
+        globalSocket.emit("answer", {
           conversationId: currentCall.conversation?._id,
           sdp: answer,
-          fromUserId: user?._id
+          toUserId: fromUserId
         });
         
-        setStatus("Connexion en cours...");
-        
+        setStatus("Connexion établie - En attente de la vidéo...");
       } catch (error) {
-        console.error("❌ Erreur traitement OFFER:", error);
-        setStatus("Erreur de connexion");
+        console.error("❌ Erreur OFFER:", error.message);
+        setStatus(`Erreur: ${error.message}`);
       }
     };
 
     const handleAnswer = async ({ sdp, fromUserId }) => {
-      console.log("📥 ANSWER reçue de:", fromUserId);
-      
+      console.log("📥 ANSWER reçu de:", fromUserId);
       if (!pcRef.current) {
-        console.error("❌ PeerConnection non initialisée");
+        console.error("❌ PC pas initialisée pour ANSWER");
         return;
       }
 
       try {
+        console.log("📥 Signaling state AVANT answer:", pcRef.current.signalingState);
+        
         if (pcRef.current.signalingState === "have-local-offer") {
-          console.log("📥 Définition de remoteDescription depuis answer...");
+          console.log("📥 Définition remoteDescription (ANSWER)");
           await pcRef.current.setRemoteDescription(new RTCSessionDescription(sdp));
-          console.log("✅ RemoteDescription définie depuis answer");
+          console.log("✅ RemoteDescription définie - SDP type:", sdp.type);
           
-          // Traiter les candidates en attente
-          await processPendingIceCandidates();
+          // Traiter TOUS les ICE candidates en attente
+          console.log(`🧊 Traitement de ${pendingIceCandidatesRef.current.length} ICE candidates en attente`);
+          let addedCount = 0;
+          for (const candidate of pendingIceCandidatesRef.current) {
+            try {
+              await pcRef.current.addIceCandidate(new RTCIceCandidate(candidate));
+              addedCount++;
+            } catch (e) {
+              console.warn("⚠️ Erreur ajout ICE en attente:", e.message);
+            }
+          }
+          console.log(`✅ ${addedCount}/${pendingIceCandidatesRef.current.length} ICE candidates ajoutés`);
+          pendingIceCandidatesRef.current = [];
           
-          console.log("✅ Connexion WebRTC établie");
+          console.log("✅✅✅ Connexion WebRTC complètement établie");
         } else {
-          console.warn("⚠️ Mauvais état signaling pour answer:", pcRef.current.signalingState);
+          console.warn("⚠️ Mauvais signaling state pour ANSWER:", pcRef.current.signalingState);
         }
       } catch (error) {
-        console.error("❌ Erreur traitement ANSWER:", error);
+        console.error("❌ Erreur ANSWER:", error.message);
       }
     };
 
     const handleIceCandidate = async ({ candidate, fromUserId }) => {
-      console.log("🧊 ICE candidate reçu de:", fromUserId);
-      
       if (!pcRef.current) {
-        console.error("❌ PeerConnection non initialisée");
+        console.log("❌ PC pas initialisée pour ICE");
         return;
       }
 
       try {
         if (pcRef.current.remoteDescription) {
-          console.log("➕ Ajout ICE candidate immédiat");
+          console.log("✅ Ajout ICE candidate immédiat");
           await pcRef.current.addIceCandidate(new RTCIceCandidate(candidate));
+          console.log("✅ ICE candidate ajouté avec succès");
         } else {
-          console.log("⏳ ICE candidate mis en attente");
+          console.log("⏳ ICE candidate mis en attente (pas de remoteDescription)");
           pendingIceCandidatesRef.current.push(candidate);
+          console.log(`📝 Total candidates en attente: ${pendingIceCandidatesRef.current.length}`);
         }
       } catch (error) {
-        console.error("❌ Erreur ajout ICE candidate:", error);
+        console.error("❌ Erreur ajout ICE:", error.message);
       }
     };
 
-    const handleHangUp = ({ fromUserId }) => {
-      console.log("📞 Appel raccroché par:", fromUserId);
-      setStatus("Appel terminé par l'autre participant");
+    const handleHangUp = () => {
+      console.log("📞 Appel raccroché");
       cleanupResources();
       stopRingtone();
       endCall();
     };
 
-    const handleScreenShareStart = () => {
-      console.log("🖥️ L'autre participant partage son écran");
-      setIsRemoteSharing(true);
-      setStatus("L'autre participant partage son écran");
-    };
+    globalSocket.on("offer", handleOffer);
+    globalSocket.on("answer", handleAnswer);
+    globalSocket.on("ice-candidate", handleIceCandidate);
+    globalSocket.on("hang-up", handleHangUp);
 
-    const handleScreenShareStop = () => {
-      console.log("📹 Retour à la caméra");
-      setIsRemoteSharing(false);
-      setStatus("Retour à l'appel vidéo");
-    };
-
-    // Configurer les écouteurs
-    socket.on("offer", handleOffer);
-    socket.on("answer", handleAnswer);
-    socket.on("ice-candidate", handleIceCandidate);
-    socket.on("hang-up", handleHangUp);
-    socket.on("start-screen-share", handleScreenShareStart);
-    socket.on("stop-screen-share", handleScreenShareStop);
-
-    // Nettoyer les écouteurs
     return () => {
-      console.log("🧹 Nettoyage des écouteurs socket");
-      socket.off("offer", handleOffer);
-      socket.off("answer", handleAnswer);
-      socket.off("ice-candidate", handleIceCandidate);
-      socket.off("hang-up", handleHangUp);
-      socket.off("start-screen-share", handleScreenShareStart);
-      socket.off("stop-screen-share", handleScreenShareStop);
+      globalSocket.off("offer", handleOffer);
+      globalSocket.off("answer", handleAnswer);
+      globalSocket.off("ice-candidate", handleIceCandidate);
+      globalSocket.off("hang-up", handleHangUp);
     };
-  }, [currentCall, endCall, user, globalSocket, stopRingtone]);
+  }, [globalSocket, currentCall, stopRingtone, endCall]);
 
-  // Initialisation principale
+  // Initialisation
   useEffect(() => {
-    if (isInitializedRef.current || !globalSocket) {
-      console.log("⚠️ Déjà initialisé ou socket non prêt, skip...");
+    if (!globalSocket || !currentCall) return;
+
+    // Utiliser conversationId + isInitiator comme clé unique
+    const callKey = currentCall.conversation?._id + "-" + currentCall.isInitiator;
+    
+    if (isInitializedRef.current === callKey) {
+      console.log("⚠️ Déjà initialisé pour cet appel vidéo");
       return;
     }
 
-    const initCall = async () => {
+    const init = async () => {
+      isInitializedRef.current = callKey;
+      
       try {
-        isInitializedRef.current = true;
-        console.log("🚀 Initialisation de l'appel...");
-
-        // Vérifier que le socket est connecté
+        // Attendre connexion socket
         if (!globalSocket.connected) {
-          console.log("⏳ En attente de connexion socket...");
-          await new Promise((resolve) => {
-            globalSocket.once("connect", resolve);
-          });
+          await new Promise(resolve => globalSocket.once("connect", resolve));
         }
 
-        // Obtenir le stream média local
-        console.log("🎥 Demande des permissions média...");
+        // Obtenir le stream
+        console.log("🎥 Demande média");
         const stream = await navigator.mediaDevices.getUserMedia({
-          video: {
-            width: { ideal: 640 },
-            height: { ideal: 480 },
-            frameRate: { ideal: 24 }
-          },
-          audio: {
-            echoCancellation: true,
-            noiseSuppression: true,
-            autoGainControl: true
-          }
+          video: { width: { ideal: 640 }, height: { ideal: 480 } },
+          audio: { echoCancellation: true }
         });
         
         localStreamRef.current = stream;
         if (localVideoRef.current) {
           localVideoRef.current.srcObject = stream;
         }
-        console.log("✅ Stream local obtenu avec", stream.getTracks().length, "tracks");
+        console.log("✅ Stream local obtenu");
 
-        // Créer la PeerConnection
+        // Créer PC
         createPeerConnection();
 
-        // Si on est l'initiateur, créer et envoyer une OFFER
-        if (currentCall.isInitiator && pcRef.current) {
-          console.log("📞 Création de l'OFFER (initiateur)...");
-          try {
-            const offerOptions = {
-              offerToReceiveAudio: 1,
-              offerToReceiveVideo: 1
-            };
-            
-            const offer = await pcRef.current.createOffer(offerOptions);
-            console.log("📦 OFFER créée");
-            
-            await pcRef.current.setLocalDescription(offer);
-            console.log("📋 LocalDescription définie");
-            
-            console.log("📤 Envoi de l'OFFER à:", currentCall.targetUserId);
-            
-            globalSocket.emit("offer", {
-              conversationId: currentCall.conversation?._id,
-              sdp: offer,
-              fromUserId: user?._id
-            });
-            
-            setStatus(`Appel de ${currentCall.targetUsername || "Utilisateur"}...`);
-          } catch (error) {
-            console.error("❌ Erreur création/envoi OFFER:", error);
-            setStatus("Erreur lors de l'appel");
+        // Si initiateur, envoyer OFFER
+        if (currentCall.isInitiator) {
+          console.log("📤 Création OFFER");
+          console.log("🔍 Vérification targetUserId:", currentCall.targetUserId);
+          
+          if (!currentCall.targetUserId) {
+            console.error("❌ ERREUR CRITIQUE: targetUserId est undefined dans VideoCall!");
+            setStatus("Erreur: ID cible manquant");
+            return;
           }
+          
+          setStatus(`Appel en cours avec ${currentCall.targetUsername}...`);
+          
+          const offer = await pcRef.current.createOffer({
+            offerToReceiveAudio: 1,
+            offerToReceiveVideo: 1
+          });
+          
+          await pcRef.current.setLocalDescription(offer);
+          
+          console.log("📤 Envoi OFFER à:", currentCall.targetUserId);
+          globalSocket.emit("offer", {
+            conversationId: currentCall.conversation?._id,
+            sdp: offer,
+            toUserId: currentCall.targetUserId
+          });
         } else {
-          console.log("📞 En attente d'appel entrant...");
-          setStatus("En attente d'appel entrant...");
+          console.log("📥 En attente d'OFFER");
+          setStatus("En attente de l'appel...");
         }
-
       } catch (error) {
-        console.error("❌ Erreur initialisation appel:", error);
-        isInitializedRef.current = false;
+        console.error("❌ Erreur init:", error);
         setStatus(`Erreur: ${error.message}`);
+        isInitializedRef.current = false;
       }
     };
 
-    initCall();
+    init();
 
-    return () => {
-      console.log("🧹 Nettoyage du composant VideoCall");
-      cleanupResources();
-    };
-  }, [currentCall, user, globalSocket]);
-
-  const otherUser = currentCall.targetUsername || "Utilisateur";
+    return () => cleanupResources();
+  }, [currentCall, globalSocket]);
 
   return (
     <div style={{
       position: 'fixed',
-      top: 0,
-      left: 0,
-      right: 0,
-      bottom: 0,
-      background: "linear-gradient(135deg, #667eea 0%, #764ba2 100%)",
+      top: 0, left: 0, right: 0, bottom: 0,
+      background: "#333",
       color: "white",
-      fontFamily: "'Segoe UI', Tahoma, Geneva, Verdana, sans-serif",
       zIndex: 9999,
       display: 'flex',
-      flexDirection: 'column',
-      overflow: 'scroll'
+      flexDirection: 'column'
     }}>
-      {/* En-tête */}
-      <div style={{
-        display: "flex",
-        justifyContent: "space-between",
-        alignItems: "center",
-        padding: "15px 20px",
-        background: "rgba(0,0,0,0.2)",
-        backdropFilter: "blur(10px)"
-      }}>
-        <h1 style={{ margin: 0, fontSize: 24 }}>Owly Video Call</h1>
-        <button
-          onClick={handleEndCall}
-          style={{
-            background: "#ff4444",
-            color: "white",
-            padding: "10px 20px",
-            borderRadius: 8,
-            border: "none",
-            cursor: "pointer",
-            fontWeight: "bold",
-            fontSize: 14
-          }}
-        >
-          ✕ Fermer
-        </button>
+      <div style={{ padding: "20px", background: "#222", textAlign: "center" }}>
+        <h1>Appel Vidéo</h1>
+        <p>{status}</p>
       </div>
 
-      {/* Infos statut */}
-      <div style={{
-        textAlign: "center",
-        padding: "20px",
-        background: "rgba(0,0,0,0.1)"
-      }}>
-        <p style={{ fontSize: 18, margin: "5px 0" }}>
-          <strong>Statut:</strong> {status}
-        </p>
-        <p style={{ margin: "5px 0" }}>
-          <strong>En appel avec:</strong> {otherUser}
-        </p>
-        {isPeerConnected && (
-          <p style={{ margin: "5px 0", fontSize: 20, fontWeight: "bold", color: "#4CAF50" }}>
-            Durée: {formatDuration(callDuration)}
-          </p>
-        )}
-        {(isSharing || isRemoteSharing) && (
-          <p style={{ margin: "5px 0", color: "#FF9800" }}>
-            {isSharing ? "Vous partagez votre écran" : "Écran partagé en cours"}
-          </p>
-        )}
-      </div>
-
-      {/* Vidéos */}
-      <div style={{
-        display: "flex",
-        gap: 20,
-        padding: "20px",
-        flex: 1,
-        boxSizing: "border-box"
-      }}>
-        {/* Vidéo locale */}
-        <div style={{
-          flex: 1,
-          background: "rgba(0,0,0,0.2)",
-          padding: "15px",
-          borderRadius: "12px",
-          backdropFilter: "blur(10px)",
-          display: "flex",
-          flexDirection: "column"
-        }}>
-          <h3 style={{ margin: "0 0 10px 0", display: "flex", alignItems: "center", gap: 8 }}>
-            <span style={{
-              background: cameraOff ? "#ff4444" : isSharing ? "#FF9800" : "#4CAF50",
-              width: 10,
-              height: 10,
-              borderRadius: "50%"
-            }}></span>
-            Votre caméra {cameraOff && "(désactivée)"} {isSharing && "(écran partagé)"}
-          </h3>
-          <video
-            ref={localVideoRef}
-            autoPlay
-            playsInline
-            muted
-            style={{
-              width: "100%",
-              height: "100%",
-              borderRadius: "10px",
-              border: "3px solid",
-              borderColor: cameraOff ? "#ff4444" : isSharing ? "#FF9800" : "#4CAF50",
-              background: "#000",
-              objectFit: "cover"
-            }}
-          />
+      <div style={{ display: "flex", gap: "20px", padding: "20px", flex: 1 }}>
+        <div style={{ flex: 1, background: "#111", borderRadius: "10px", overflow: "hidden" }}>
+          <video ref={localVideoRef} autoPlay playsInline muted style={{ width: "100%", height: "100%", objectFit: "cover" }} />
+          <div style={{ position: "absolute", bottom: "10px", left: "10px", background: "rgba(0,0,0,0.7)", padding: "10px", borderRadius: "5px" }}>
+            Vous
+          </div>
         </div>
 
-        {/* Vidéo distante */}
-        <div style={{
-          flex: 1,
-          background: "rgba(0,0,0,0.2)",
-          padding: "15px",
-          borderRadius: "12px",
-          backdropFilter: "blur(10px)",
-          display: "flex",
-          flexDirection: "column"
-        }}>
-          <h3 style={{ margin: "0 0 10px 0", display: "flex", alignItems: "center", gap: 8 }}>
-            <span style={{
-              background: isRemoteSharing ? "#FF9800" : isPeerConnected ? "#4CAF50" : "#666",
-              width: 10,
-              height: 10,
-              borderRadius: "50%"
-            }}></span>
-            Caméra distante {isRemoteSharing && "(écran partagé)"}
-          </h3>
-          <video
-            ref={remoteVideoRef}
-            autoPlay
-            playsInline
-            style={{
-              width: "100%",
-              height: "100%",
-              borderRadius: "10px",
-              border: "3px solid",
-              borderColor: isRemoteSharing ? "#FF9800" : "#2196F3",
-              background: "#000",
-              objectFit: "cover",
-              display: isPeerConnected ? "block" : "none"
-            }}
-          />
-          {!isPeerConnected && (
-            <div style={{
-              width: "100%",
-              height: "100%",
-              borderRadius: "10px",
-              border: "3px solid #666",
-              background: "#000",
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "center",
-              color: "#999",
-              fontSize: "18px"
-            }}>
-              En attente de connexion...
+        <div style={{ flex: 1, background: "#111", borderRadius: "10px", overflow: "hidden" }}>
+          {isPeerConnected ? (
+            <video ref={remoteVideoRef} autoPlay playsInline style={{ width: "100%", height: "100%", objectFit: "cover" }} />
+          ) : (
+            <div style={{ width: "100%", height: "100%", display: "flex", alignItems: "center", justifyContent: "center" }}>
+              En attente...
             </div>
           )}
         </div>
       </div>
 
-      {/* Contrôles */}
-      <div style={{
-        display: "flex",
-        gap: "15px",
-        justifyContent: "center",
-        padding: "20px",
-        background: "rgba(0,0,0,0.2)",
-        backdropFilter: "blur(10px)",
-        flexWrap: "wrap"
-      }}>
-        {/* Bouton Raccrocher */}
-        <button
-          onClick={handleEndCall}
-          style={{
-            background: "#ff4444",
-            color: "white",
-            padding: "15px 25px",
-            borderRadius: "10px",
-            border: "none",
-            fontSize: "16px",
-            cursor: "pointer",
-            fontWeight: "bold",
-            display: "flex",
-            alignItems: "center",
-            gap: "8px",
-            minWidth: "150px"
-          }}
-        >
-          📞 Raccrocher
+      <div style={{ padding: "20px", background: "#222", textAlign: "center", display: "flex", gap: "10px", justifyContent: "center" }}>
+        <button onClick={handleEndCall} style={{ padding: "10px 20px", background: "#f44336", color: "white", border: "none", borderRadius: "5px", cursor: "pointer" }}>
+          Raccrocher
         </button>
-
-        {/* Bouton Micro */}
-        <button
-          onClick={toggleMute}
-          style={{
-            background: isMuted ? "#666" : "#2196F3",
-            color: "white",
-            padding: "15px 25px",
-            borderRadius: "10px",
-            border: "none",
-            fontSize: "16px",
-            cursor: "pointer",
-            fontWeight: "bold",
-            display: "flex",
-            alignItems: "center",
-            gap: "8px",
-            minWidth: "150px"
-          }}
-        >
-          {isMuted ? "🎤 Micro coupé" : "🎤 Couper micro"}
-        </button>
-
-        {/* Bouton Caméra */}
-        <button
-          onClick={toggleCamera}
-          style={{
-            background: cameraOff ? "#666" : "#2196F3",
-            color: "white",
-            padding: "15px 25px",
-            borderRadius: "10px",
-            border: "none",
-            fontSize: "16px",
-            cursor: "pointer",
-            fontWeight: "bold",
-            display: "flex",
-            alignItems: "center",
-            gap: "8px",
-            minWidth: "150px"
-          }}
-        >
-          {cameraOff ? "📷 Caméra coupée" : "📷 Couper caméra"}
-        </button>
-
-        {/* Bouton Partage d'écran */}
-        <button
-          onClick={isSharing ? stopScreenShare : startScreenShare}
-          style={{
-            background: isSharing ? "#FF9800" : "#9C27B0",
-            color: "white",
-            padding: "15px 25px",
-            borderRadius: "10px",
-            border: "none",
-            fontSize: "16px",
-            cursor: "pointer",
-            fontWeight: "bold",
-            display: "flex",
-            alignItems: "center",
-            gap: "8px",
-            minWidth: "150px"
-          }}
-        >
-          {isSharing ? "🖥️ Arrêter partage" : "🖥️ Partager écran"}
+        <button onClick={() => {
+          if (localStreamRef.current) {
+            localStreamRef.current.getAudioTracks()[0].enabled = !isMuted;
+            setIsMuted(!isMuted);
+          }
+        }} style={{ padding: "10px 20px", background: isMuted ? "#666" : "#2196F3", color: "white", border: "none", borderRadius: "5px", cursor: "pointer" }}>
+          {isMuted ? "Micro coupé" : "Micro actif"}
         </button>
       </div>
     </div>

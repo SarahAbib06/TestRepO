@@ -102,20 +102,36 @@ export const AppelProvider = ({ children }) => {
   };
 
   const startCall = useCallback((conversation, type = 'video') => {
+    console.log('🔍 startCall appelé avec:', {
+      conversation: conversation?._id,
+      type,
+      hasParticipants: !!conversation?.participants,
+      participantCount: conversation?.participants?.length,
+      userID: user?._id
+    });
+
     if (!socketRef.current?.connected || !user) {
-      console.error('Socket non connecté ou utilisateur non authentifié');
+      console.error('❌ Socket non connecté ou utilisateur non authentifié');
       return;
     }
 
     // Trouver l'autre participant
     const otherParticipant = conversation.participants?.find(
-      p => p._id !== user._id
+      p => {
+        console.log('🔍 Checking participant:', { pId: p._id, userId: user._id, match: p._id !== user._id });
+        return p._id !== user._id;
+      }
     );
 
     if (!otherParticipant) {
-      console.error('Participant introuvable');
+      console.error('❌ Participant introuvable. Participants:', conversation.participants);
       return;
     }
+
+    console.log('✅ Autre participant trouvé:', {
+      id: otherParticipant._id,
+      username: otherParticipant.username
+    });
 
     console.log('📞 Démarrage appel ' + type + ' vers:', otherParticipant._id);
 
@@ -127,32 +143,35 @@ export const AppelProvider = ({ children }) => {
 
     // Définir l'appel en cours
     setCallType(type);
-    setCurrentCall({
+    const callObject = {
       conversation,
       isInitiator: true,
       targetUserId: otherParticipant._id,
       targetUsername: otherParticipant.username,
       callType: type
-    });
+    };
+    console.log('📋 Setting currentCall:', callObject);
+    setCurrentCall(callObject);
   }, [user]);
 
   const acceptIncomingCall = useCallback(() => {
-    if (!incomingCall || !socketRef.current?.connected) return;
+    if (!incomingCall || !socketRef.current?.connected) {
+      console.log("⛔ acceptIncomingCall bloquée:", { hasIncomingCall: !!incomingCall, socketConnected: socketRef.current?.connected });
+      return;
+    }
 
-    console.log('✅ Acceptation appel de:', incomingCall.fromUserId);
+    console.log('✅ Acceptation appel de:', {
+      fromUserId: incomingCall.fromUserId,
+      fromUsername: incomingCall.fromUsername,
+      conversationId: incomingCall.conversationId,
+      callType: incomingCall.callType
+    });
 
     // Arrêter le son
     stopRingtone();
 
-    // Envoyer les bons paramètres
-    socketRef.current.emit('answer-call', {
-      conversationId: incomingCall.conversationId,
-      fromUserId: incomingCall.fromUserId
-    });
-
     // Définir l'appel en cours
-    setCallType(incomingCall.callType || 'video');
-    setCurrentCall({
+    const callObject = {
       conversation: {
         _id: incomingCall.conversationId,
         participants: [{ _id: incomingCall.fromUserId, username: incomingCall.fromUsername }]
@@ -160,9 +179,11 @@ export const AppelProvider = ({ children }) => {
       isInitiator: false,
       targetUserId: incomingCall.fromUserId,
       targetUsername: incomingCall.fromUsername,
-      callType: incomingCall.callType || 'video',
-      targetUsername: incomingCall.fromUsername
-    });
+      callType: incomingCall.callType || 'video'
+    };
+    console.log('📋 Setting currentCall (incoming) avec isInitiator=false:', callObject);
+    setCallType(incomingCall.callType || 'video');
+    setCurrentCall(callObject);
 
     // Fermer le modal
     setShowCallModal(false);

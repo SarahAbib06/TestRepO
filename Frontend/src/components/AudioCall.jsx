@@ -22,8 +22,16 @@ export default function AudioCall() {
 
   // Si pas d'appel en cours ou mauvais type, ne rien afficher
   if (!currentCall || callType !== 'audio') {
+    console.log("⛔ AudioCall ne s'affiche pas:", { currentCallExists: !!currentCall, callType, expectedType: 'audio' });
     return null;
   }
+
+  // DEBUG: Log des infos de l'appel
+  console.log("📱 AudioCall Infos:", {
+    isInitiator: currentCall.isInitiator,
+    targetUserId: currentCall.targetUserId,
+    conversationId: currentCall.conversation?._id
+  });
 
   const formatDuration = (seconds) => {
     const mins = Math.floor(seconds / 60);
@@ -106,6 +114,7 @@ export default function AudioCall() {
   const createPeerConnection = () => {
     try {
       console.log("🔗 Création de PeerConnection audio...");
+      console.log("🔍 targetUserId:", currentCall?.targetUserId);
       
       const pc = new RTCPeerConnection({
         iceServers: [
@@ -148,10 +157,14 @@ export default function AudioCall() {
       pc.onicecandidate = (event) => {
         if (event.candidate) {
           console.log("❄️ ICE candidate généré");
+          if (!currentCall?.targetUserId) {
+            console.error("❌ targetUserId est undefined - ICE non envoyé!");
+            return;
+          }
           globalSocket?.emit("ice-candidate", {
             conversationId: currentCall.conversation?._id,
             candidate: event.candidate,
-            fromUserId: user?._id
+            toUserId: currentCall.targetUserId
           });
         }
       };
@@ -198,7 +211,11 @@ export default function AudioCall() {
   // Écouter les événements socket
   useEffect(() => {
     if (!globalSocket || !currentCall || callType !== 'audio') {
-      console.log("⏳ En attente du socket global et de l'appel audio...");
+      console.log("⏳ Listeners audio: En attente du socket global et de l'appel audio...", { 
+        hasSocket: !!globalSocket, 
+        hasCall: !!currentCall,
+        callType 
+      });
       return;
     }
 
@@ -208,9 +225,16 @@ export default function AudioCall() {
     const handleOffer = async ({ sdp, fromUserId }) => {
       console.log("📨 OFFER reçue de:", fromUserId);
       
+      // Attendre que la PeerConnection soit créée par initCall
+      let retries = 0;
+      while (!pcRef.current && retries < 50) {
+        await new Promise(resolve => setTimeout(resolve, 100));
+        retries++;
+      }
+      
       if (!pcRef.current) {
-        console.log("🔗 Création PeerConnection (récepteur audio)...");
-        createPeerConnection();
+        console.error("❌ PeerConnection non créée après attente");
+        return;
       }
 
       try {
@@ -223,12 +247,12 @@ export default function AudioCall() {
         const answer = await pcRef.current.createAnswer();
         await pcRef.current.setLocalDescription(answer);
         
-        console.log("📤 Envoi de ANSWER...");
+        console.log("📤 Envoi de ANSWER à:", currentCall.targetUserId);
         
         socket.emit("answer", {
           conversationId: currentCall.conversation?._id,
           sdp: answer,
-          fromUserId: user?._id
+          toUserId: currentCall.targetUserId
         });
         
         setStatus("Appel établi");
@@ -304,14 +328,22 @@ export default function AudioCall() {
 
   // Initialisation principale
   useEffect(() => {
-    if (isInitializedRef.current || !globalSocket || callType !== 'audio') {
-      console.log("⚠️ Déjà initialisé ou socket non prêt ou pas audio...");
+    if (!globalSocket || !currentCall || callType !== 'audio') {
+      console.log("⚠️ Initialisation bloquée:", { hasSocket: !!globalSocket, hasCall: !!currentCall, callType });
+      return;
+    }
+
+    // Utiliser conversationId comme clé unique
+    const callKey = currentCall.conversation?._id + "-" + currentCall.isInitiator;
+    
+    if (isInitializedRef.current === callKey) {
+      console.log("⚠️ Déjà initialisé pour cet appel...");
       return;
     }
 
     const initCall = async () => {
       try {
-        isInitializedRef.current = true;
+        isInitializedRef.current = callKey;
         console.log("🚀 Initialisation de l'appel vocal...");
 
         // Vérifier que le socket est connecté
@@ -341,6 +373,14 @@ export default function AudioCall() {
         // Si on est l'initiateur, créer et envoyer une OFFER
         if (currentCall.isInitiator && pcRef.current) {
           console.log("📞 Création de l'OFFER (initiateur audio)...");
+          console.log("🔍 Vérification targetUserId:", currentCall.targetUserId);
+          
+          if (!currentCall.targetUserId) {
+            console.error("❌ ERREUR CRITIQUE: targetUserId est undefined!");
+            setStatus("Erreur: ID cible manquant");
+            return;
+          }
+          
           try {
             const offerOptions = {
               offerToReceiveAudio: 1,
@@ -358,7 +398,7 @@ export default function AudioCall() {
             globalSocket.emit("offer", {
               conversationId: currentCall.conversation?._id,
               sdp: offer,
-              fromUserId: user?._id
+              toUserId: currentCall.targetUserId
             });
             
             setStatus(`Appel vocal vers ${currentCall.targetUsername || "Utilisateur"}...`);

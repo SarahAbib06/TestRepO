@@ -91,10 +91,23 @@ export default function setupVideoCall(io) {
 
         // Trouver l'autre participant (pour les conversations privées)
         let otherParticipantId = null;
+        console.log("🔍 DEBUG Participants dans conversation:", {
+          participants: conversation.Id_participant.map(p => p.toString()),
+          userId: userId,
+          conversationType: conversation.type
+        });
+        
         if (conversation.type === "private") {
           otherParticipantId = conversation.Id_participant.find(
-            participant => participant.toString() !== userId.toString()
+            participant => {
+              const participantStr = participant.toString();
+              const match = participantStr !== userId.toString();
+              console.log("🔍 Checking participant:", { participantStr, userId, match });
+              return match;
+            }
           );
+          
+          console.log("🔍 otherParticipantId trouvé:", otherParticipantId?.toString());
           
           if (!otherParticipantId) {
             return socket.emit("call-error", { message: "Participant non trouvé" });
@@ -184,22 +197,30 @@ export default function setupVideoCall(io) {
     });
 
     // OFFER (WebRTC)
-    socket.on("offer", ({ conversationId, sdp, fromUserId }) => {
+    socket.on("offer", ({ conversationId, sdp, toUserId }) => {
       try {
-        if (!fromUserId || !users[fromUserId]) {
-          console.warn("⚠️ Tentative d'envoi d'OFFER à un utilisateur non connecté:", fromUserId);
+        if (!toUserId || !users[toUserId]) {
+          console.warn("⚠️ Tentative d'envoi d'OFFER - Vérification:");
+          console.warn("  toUserId:", toUserId);
+          console.warn("  users[toUserId]:", users[toUserId]);
+          console.warn("  Users connectés:", Object.keys(users));
           return socket.emit("call-error", { message: "Utilisateur cible non connecté" });
         }
 
         const userId = socket.userId;
-        const targetSocket = users[fromUserId];
+        const targetSocket = users[toUserId];
+        console.log("📤 Envoi OFFER:", {
+          fromUserId: userId,
+          toUserId: toUserId,
+          targetSocket: targetSocket
+        });
         io.to(targetSocket).emit("offer", { 
           fromUserId: userId, 
           fromUsername: socket.username,
           conversationId,
           sdp 
         });
-        console.log("Offer envoyé à:", fromUserId);
+        console.log("✅ Offer envoyé à:", toUserId);
       } catch (error) {
         console.error("❌ Erreur lors de l'envoi de l'OFFER:", error);
         socket.emit("call-error", { message: "Erreur lors de l'envoi de l'OFFER" });
@@ -207,36 +228,48 @@ export default function setupVideoCall(io) {
     });
 
     // ANSWER (WebRTC)
-    socket.on("answer", ({ conversationId, sdp, fromUserId }) => {
+    socket.on("answer", ({ conversationId, sdp, toUserId }) => {
       try {
-        if (!fromUserId || !users[fromUserId]) {
-          console.warn("⚠️ Tentative d'envoi d'ANSWER à un utilisateur non connecté:", fromUserId);
+        if (!toUserId || !users[toUserId]) {
+          console.warn("⚠️ Tentative d'envoi d'ANSWER - Vérification:");
+          console.warn("  toUserId:", toUserId);
+          console.warn("  users[toUserId]:", users[toUserId]);
+          console.warn("  Users connectés:", Object.keys(users));
           return;
         }
 
         const userId = socket.userId;
-        const targetSocket = users[fromUserId];
+        const targetSocket = users[toUserId];
+        console.log("📥 Envoi ANSWER:", {
+          fromUserId: userId,
+          toUserId: toUserId,
+          targetSocket: targetSocket
+        });
         io.to(targetSocket).emit("answer", { 
           sdp, 
           fromUserId: userId,
           fromUsername: socket.username,
           conversationId 
         });
-        console.log("Answer envoyé à:", fromUserId);
+        console.log("✅ Answer envoyé à:", toUserId);
       } catch (error) {
         console.error("❌ Erreur lors de l'envoi de l'ANSWER:", error);
       }
     });
 
     // ICE CANDIDATE (WebRTC)
-    socket.on("ice-candidate", ({ conversationId, candidate, fromUserId }) => {
+    socket.on("ice-candidate", ({ conversationId, candidate, toUserId }) => {
       try {
-        if (!fromUserId || !users[fromUserId] || !candidate) {
-          return; // Silencieusement ignorer les candidats mal formés
+        if (!toUserId || !users[toUserId] || !candidate) {
+          if (!toUserId) console.warn("⚠️ ICE: toUserId manquant");
+          if (!users[toUserId]) console.warn("⚠️ ICE: Utilisateur", toUserId, "pas connecté");
+          if (!candidate) console.warn("⚠️ ICE: candidate manquant");
+          return;
         }
 
         const userId = socket.userId;
-        const targetSocket = users[fromUserId];
+        const targetSocket = users[toUserId];
+        console.log("🧊 Relais ICE candidate de", userId, "vers", toUserId);
         io.to(targetSocket).emit("ice-candidate", { 
           candidate, 
           fromUserId: userId,

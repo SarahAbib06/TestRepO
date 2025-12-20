@@ -53,7 +53,6 @@ const QRScannerModal = ({ onClose, onScan }) => {
 
   // Simulation de scan (à remplacer par jsQR)
   const simulateScan = () => {
-    // Pour tester avec l'utilisateur actuel
     const currentUser = localStorage.getItem('username') || 'exemple';
     const fakeQRData = `${window.location.origin}/search?q=${encodeURIComponent(currentUser)}`;
     handleQRDetected(fakeQRData);
