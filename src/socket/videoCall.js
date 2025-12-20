@@ -1,0 +1,369 @@
+// sockets/VideoCall.js
+let users = {};
+let currentSharer = null;
+
+import Conversation from '../models/Conversation.js';
+import jwt from 'jsonwebtoken';
+
+export default function setupVideoCall(io) {
+  
+  // MIDDLEWARE D'AUTHENTIFICATION GLOBAL
+  io.use(async (socket, next) => {
+    try {
+      console.log("Tentative auth WebSocket vidéo...");
+      
+      // Récupérer le token du handshake
+      const token = socket.handshake.auth.token;
+      
+      if (!token) {
+        console.log(" Token manquant dans handshake.auth");
+        return next(new Error("Token manquant"));
+      }
+
+      const cleanToken = token.replace("Bearer ", "");
+      const decoded = jwt.verify(cleanToken, process.env.JWT_SECRET);
+      
+      // Vérifier que l'utilisateur existe
+      const User = await import('../models/User.js').then(module => module.default);
+      const user = await User.findById(decoded.id);
+      
+      if (!user) {
+        console.log("Utilisateur non trouvé:", decoded.id);
+        return next(new Error("Utilisateur non trouvé"));
+      }
+
+      // Attacher l'userId au socket
+      socket.userId = user._id.toString();
+      socket.username = user.username;
+      
+      console.log("User authentifié pour vidéo:", socket.userId);
+      next();
+      
+    } catch (error) {
+      console.error("Auth WebSocket vidéo failed:", error.message);
+      next(new Error("Authentication failed"));
+    }
+  });
+
+  io.on("connection", (socket) => {
+    console.log("Socket vidéo connecté:", socket.id, "- User:", socket.userId);
+
+    // ENREGISTRER L'UTILISATEUR AUTOMATIQUEMENT
+    if (socket.userId) {
+      users[socket.userId] = socket.id;
+      console.log("Registered user:", socket.userId, "->", socket.id);
+      
+      // Envoyer confirmation d'authentification
+      socket.emit("video-auth-success", { 
+        userId: socket.userId,
+        username: socket.username 
+      });
+    }
+
+    // ÉVÉNEMENT POUR INITIER UN APPEL À PARTIR D'UNE CONVERSATION
+    socket.on("initiate-call", async ({ conversationId, callType = "video" }) => {
+      try {
+        const userId = socket.userId;
+        if (!userId) {
+          return socket.emit("call-error", { message: "Non authentifié" });
+        }
+
+        console.log("Initiation d'appel:", { 
+          conversationId, 
+          userId: userId,
+          username: socket.username 
+        });
+
+        // Récupérer la conversation
+        const conversation = await Conversation.findById(conversationId);
+        if (!conversation) {
+          return socket.emit("call-error", { message: "Conversation non trouvée" });
+        }
+
+        // Vérifier que l'utilisateur fait partie de la conversation
+        const isParticipant = conversation.Id_participant.some(
+          participant => participant.toString() === userId.toString()
+        );
+
+        if (!isParticipant) {
+          return socket.emit("call-error", { message: "Vous n'êtes pas membre de cette conversation" });
+        }
+
+        // Trouver l'autre participant (pour les conversations privées)
+        let otherParticipantId = null;
+        if (conversation.type === "private") {
+          otherParticipantId = conversation.Id_participant.find(
+            participant => participant.toString() !== userId.toString()
+          );
+          
+          if (!otherParticipantId) {
+            return socket.emit("call-error", { message: "Participant non trouvé" });
+          }
+        } else if (conversation.type === "group") {
+          return socket.emit("call-error", { message: "Les appels de groupe ne sont pas encore supportés" });
+        }
+
+        // Vérifier si l'autre participant est connecté
+        const targetSocketId = users[otherParticipantId];
+        if (!targetSocketId) {
+          return socket.emit("call-error", { message: "L'utilisateur n'est pas connecté" });
+        }
+
+        // Émettre l'appel entrant à l'autre participant
+        io.to(targetSocketId).emit("incoming-call", {
+          fromUserId: userId,
+          fromUsername: socket.username,
+          conversationId,
+          conversationName: conversation.type === "private" ? null : conversation.groupName,
+          callType,
+          timestamp: new Date()
+        });
+
+        // Confirmation à l'appelant
+        socket.emit("call-initiated", {
+          targetUserId: otherParticipantId,
+          conversationId,
+          callType
+        });
+
+        console.log("Appel initié vers:", otherParticipantId);
+
+      } catch (error) {
+        console.error("Erreur initiation appel:", error);
+        socket.emit("call-error", { message: error.message });
+      }
+    });
+
+    // ÉVÉNEMENT POUR RÉPONDRE À UN APPEL
+    socket.on("answer-call", async ({ conversationId, fromUserId }) => {
+      try {
+        const userId = socket.userId;
+        const targetSocket = users[fromUserId];
+        
+        if (targetSocket) {
+          io.to(targetSocket).emit("call-answered", {
+            fromUserId: userId,
+            fromUsername: socket.username,
+            conversationId
+          });
+          console.log("Appel accepté:", { fromUserId, toUserId: userId });
+        }
+      } catch (error) {
+        console.error("Erreur answer-call:", error);
+      }
+    });
+
+    // ÉVÉNEMENT POUR REFUSER UN APPEL
+    socket.on("reject-call", ({ conversationId, fromUserId }) => {
+      const userId = socket.userId;
+      const targetSocket = users[fromUserId];
+      
+      if (targetSocket) {
+        io.to(targetSocket).emit("call-rejected", {
+          fromUserId: userId,
+          fromUsername: socket.username,
+          conversationId
+        });
+        console.log("Appel refusé:", { fromUserId, toUserId: userId });
+      }
+    });
+
+    // ÉVÉNEMENT POUR ANNULER UN APPEL (quand l'appelant raccroche avant réponse)
+    socket.on("cancel-call", ({ conversationId, toUserId }) => {
+      const userId = socket.userId;
+      const targetSocket = users[toUserId];
+      
+      if (targetSocket) {
+        io.to(targetSocket).emit("call-cancelled", {
+          fromUserId: userId,
+          fromUsername: socket.username,
+          conversationId
+        });
+        console.log("Appel annulé:", { fromUserId: userId, toUserId });
+      }
+    });
+
+    // OFFER (WebRTC)
+    socket.on("offer", ({ conversationId, sdp, fromUserId }) => {
+      const userId = socket.userId;
+      const targetSocket = users[fromUserId];
+      if (targetSocket) {
+        io.to(targetSocket).emit("offer", { 
+          fromUserId: userId, 
+          fromUsername: socket.username,
+          conversationId,
+          sdp 
+        });
+        console.log("Offer envoyé à:", fromUserId);
+      } else {
+        socket.emit("call-error", { message: "Utilisateur cible non connecté" });
+      }
+    });
+
+    // ANSWER (WebRTC)
+    socket.on("answer", ({ conversationId, sdp, fromUserId }) => {
+      const userId = socket.userId;
+      const targetSocket = users[fromUserId];
+      if (targetSocket) {
+        io.to(targetSocket).emit("answer", { 
+          sdp, 
+          fromUserId: userId,
+          fromUsername: socket.username,
+          conversationId 
+        });
+        console.log("Answer envoyé à:", fromUserId);
+      }
+    });
+
+    // ICE CANDIDATE (WebRTC)
+    socket.on("ice-candidate", ({ conversationId, candidate, fromUserId }) => {
+      const userId = socket.userId;
+      const targetSocket = users[fromUserId];
+      if (targetSocket) {
+        io.to(targetSocket).emit("ice-candidate", { 
+          candidate, 
+          fromUserId: userId,
+          fromUsername: socket.username,
+          conversationId 
+        });
+      }
+    });
+
+    // Raccrocher
+    socket.on("hang-up", ({ conversationId, fromUserId }) => {
+      const userId = socket.userId;
+      const targetSocket = users[fromUserId];
+      if (targetSocket) {
+        io.to(targetSocket).emit("hang-up", { 
+          fromUserId: userId,
+          fromUsername: socket.username,
+          conversationId 
+        });
+      }
+
+      // Si l'appelant partageait son écran → libérer
+      if (currentSharer === socket.id) {
+        currentSharer = null;
+      }
+      
+      console.log("Appel raccroché:", { fromUserId: userId, toUserId: fromUserId });
+    });
+
+    // Partage d'écran : Start
+    socket.on("start-screen-share", ({ conversationId, toUserId }) => {
+      if (currentSharer === null) {
+        currentSharer = socket.id;
+        const targetSocket = users[toUserId];
+        if (targetSocket) {
+          io.to(targetSocket).emit("start-screen-share", {
+            fromUserId: socket.userId,
+            fromUsername: socket.username
+          });
+          console.log("Partage d'écran démarré vers:", toUserId);
+        }
+      } else {
+        socket.emit("screen-share-denied", { message: "Quelqu'un partage déjà son écran" });
+      }
+    });
+
+    // Partage d'écran : Stop
+    socket.on("stop-screen-share", ({ conversationId, toUserId }) => {
+      if (currentSharer === socket.id) {
+        currentSharer = null;
+        const targetSocket = users[toUserId];
+        if (targetSocket) {
+          io.to(targetSocket).emit("stop-screen-share", {
+            fromUserId: socket.userId,
+            fromUsername: socket.username
+          });
+          console.log("Partage d'écran arrêté");
+        }
+      }
+    });
+
+    // Mettre en pause/reprendre le flux vidéo
+    socket.on("toggle-video", ({ conversationId, toUserId, isVideoOn }) => {
+      const targetSocket = users[toUserId];
+      if (targetSocket) {
+        io.to(targetSocket).emit("video-toggled", {
+          fromUserId: socket.userId,
+          fromUsername: socket.username,
+          isVideoOn
+        });
+      }
+    });
+
+    // Mettre en sourdine/reprendre l'audio
+    socket.on("toggle-audio", ({ conversationId, toUserId, isAudioOn }) => {
+      const targetSocket = users[toUserId];
+      if (targetSocket) {
+        io.to(targetSocket).emit("audio-toggled", {
+          fromUserId: socket.userId,
+          fromUsername: socket.username,
+          isAudioOn
+        });
+      }
+    });
+
+    // Envoyer un message texte pendant l'appel
+    socket.on("call-message", ({ conversationId, toUserId, message }) => {
+      const targetSocket = users[toUserId];
+      if (targetSocket) {
+        io.to(targetSocket).emit("call-message-received", {
+          fromUserId: socket.userId,
+          fromUsername: socket.username,
+          message,
+          timestamp: new Date()
+        });
+      }
+    });
+
+    // ÉVÉNEMENT POUR S'ENREGISTRER MANUELLEMENT (au cas où)
+    socket.on("register-user", (userId) => {
+      if (socket.userId && socket.userId === userId) {
+        users[userId] = socket.id;
+        console.log("User enregistré manuellement:", userId, "->", socket.id);
+      }
+    });
+
+    // VÉRIFIER SI UN UTILISATEUR EST CONNECTÉ
+    socket.on("check-user-online", ({ userId }) => {
+      const isOnline = users[userId] !== undefined;
+      socket.emit("user-online-status", {
+        userId,
+        isOnline,
+        socketId: users[userId]
+      });
+    });
+
+    // DÉCONNEXION
+    socket.on("disconnect", () => {
+      console.log("Socket vidéo déconnecté:", socket.id, "- User:", socket.userId);
+      
+      // Retirer l'utilisateur de la map
+      if (socket.userId && users[socket.userId] === socket.id) {
+        delete users[socket.userId];
+        console.log("User retiré:", socket.userId);
+      }
+
+      // Si un partage d'écran était en cours → notifier les autres
+      if (currentSharer === socket.id) {
+        currentSharer = null;
+        console.log("Partage d'écran arrêté (déconnexion)");
+      }
+    });
+
+    // GESTION DES ERREURS
+    socket.on("error", (error) => {
+      console.error("Erreur socket vidéo:", error);
+    });
+  });
+
+  // FONCTION UTILITAIRE POUR EXPORTER LES UTILISATEURS CONNECTÉS
+  const getConnectedUsers = () => {
+    return users;
+  };
+
+  // Exposer la fonction si besoin
+  return { getConnectedUsers };
+}
