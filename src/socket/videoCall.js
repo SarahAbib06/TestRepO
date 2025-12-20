@@ -2,22 +2,21 @@
 let users = {};
 let currentSharer = null;
 
-// 🔹 IMPORT DE TON MODÈLE CONVERSATION
 import Conversation from '../models/Conversation.js';
 import jwt from 'jsonwebtoken';
 
 export default function setupVideoCall(io) {
   
-  // 🔹 MIDDLEWARE D'AUTHENTIFICATION GLOBAL (comme dans chatSocket.js)
+  // MIDDLEWARE D'AUTHENTIFICATION GLOBAL
   io.use(async (socket, next) => {
     try {
-      console.log("🔐 Tentative auth WebSocket vidéo...");
+      console.log("Tentative auth WebSocket vidéo...");
       
       // Récupérer le token du handshake
       const token = socket.handshake.auth.token;
       
       if (!token) {
-        console.log("❌ Token manquant dans handshake.auth");
+        console.log(" Token manquant dans handshake.auth");
         return next(new Error("Token manquant"));
       }
 
@@ -29,7 +28,7 @@ export default function setupVideoCall(io) {
       const user = await User.findById(decoded.id);
       
       if (!user) {
-        console.log("❌ Utilisateur non trouvé:", decoded.id);
+        console.log("Utilisateur non trouvé:", decoded.id);
         return next(new Error("Utilisateur non trouvé"));
       }
 
@@ -37,11 +36,11 @@ export default function setupVideoCall(io) {
       socket.userId = user._id.toString();
       socket.username = user.username;
       
-      console.log("✅ User authentifié pour vidéo:", socket.userId);
+      console.log("User authentifié pour vidéo:", socket.userId);
       next();
       
     } catch (error) {
-      console.error("❌ Auth WebSocket vidéo failed:", error.message);
+      console.error("Auth WebSocket vidéo failed:", error.message);
       next(new Error("Authentication failed"));
     }
   });
@@ -49,7 +48,7 @@ export default function setupVideoCall(io) {
   io.on("connection", (socket) => {
     console.log("Socket vidéo connecté:", socket.id, "- User:", socket.userId);
 
-    // 🔹 ENREGISTRER L'UTILISATEUR AUTOMATIQUEMENT
+    // ENREGISTRER L'UTILISATEUR AUTOMATIQUEMENT
     if (socket.userId) {
       users[socket.userId] = socket.id;
       console.log("Registered user:", socket.userId, "->", socket.id);
@@ -61,7 +60,7 @@ export default function setupVideoCall(io) {
       });
     }
 
-    // 🔹 ÉVÉNEMENT POUR INITIER UN APPEL À PARTIR D'UNE CONVERSATION
+    // ÉVÉNEMENT POUR INITIER UN APPEL À PARTIR D'UNE CONVERSATION
     socket.on("initiate-call", async ({ conversationId, callType = "video" }) => {
       try {
         const userId = socket.userId;
@@ -69,7 +68,7 @@ export default function setupVideoCall(io) {
           return socket.emit("call-error", { message: "Non authentifié" });
         }
 
-        console.log("📞 Initiation d'appel:", { 
+        console.log("Initiation d'appel:", { 
           conversationId, 
           userId: userId,
           username: socket.username 
@@ -101,7 +100,6 @@ export default function setupVideoCall(io) {
             return socket.emit("call-error", { message: "Participant non trouvé" });
           }
         } else if (conversation.type === "group") {
-          // Pour les groupes, on pourrait gérer les appels de groupe
           return socket.emit("call-error", { message: "Les appels de groupe ne sont pas encore supportés" });
         }
 
@@ -128,15 +126,15 @@ export default function setupVideoCall(io) {
           callType
         });
 
-        console.log("📞 Appel initié vers:", otherParticipantId);
+        console.log("Appel initié vers:", otherParticipantId);
 
       } catch (error) {
-        console.error("❌ Erreur initiation appel:", error);
+        console.error("Erreur initiation appel:", error);
         socket.emit("call-error", { message: error.message });
       }
     });
 
-    // 🔹 ÉVÉNEMENT POUR RÉPONDRE À UN APPEL
+    // ÉVÉNEMENT POUR RÉPONDRE À UN APPEL
     socket.on("answer-call", async ({ conversationId, fromUserId }) => {
       try {
         const userId = socket.userId;
@@ -148,14 +146,14 @@ export default function setupVideoCall(io) {
             fromUsername: socket.username,
             conversationId
           });
-          console.log("✅ Appel accepté:", { fromUserId, toUserId: userId });
+          console.log("Appel accepté:", { fromUserId, toUserId: userId });
         }
       } catch (error) {
-        console.error("❌ Erreur answer-call:", error);
+        console.error("Erreur answer-call:", error);
       }
     });
 
-    // 🔹 ÉVÉNEMENT POUR REFUSER UN APPEL
+    // ÉVÉNEMENT POUR REFUSER UN APPEL
     socket.on("reject-call", ({ conversationId, fromUserId }) => {
       const userId = socket.userId;
       const targetSocket = users[fromUserId];
@@ -166,11 +164,11 @@ export default function setupVideoCall(io) {
           fromUsername: socket.username,
           conversationId
         });
-        console.log("❌ Appel refusé:", { fromUserId, toUserId: userId });
+        console.log("Appel refusé:", { fromUserId, toUserId: userId });
       }
     });
 
-    // 🔹 ÉVÉNEMENT POUR ANNULER UN APPEL (quand l'appelant raccroche avant réponse)
+    // ÉVÉNEMENT POUR ANNULER UN APPEL (quand l'appelant raccroche avant réponse)
     socket.on("cancel-call", ({ conversationId, toUserId }) => {
       const userId = socket.userId;
       const targetSocket = users[toUserId];
@@ -181,11 +179,11 @@ export default function setupVideoCall(io) {
           fromUsername: socket.username,
           conversationId
         });
-        console.log("📞 Appel annulé:", { fromUserId: userId, toUserId });
+        console.log("Appel annulé:", { fromUserId: userId, toUserId });
       }
     });
 
-    // 🔹 OFFER (WebRTC)
+    // OFFER (WebRTC)
     socket.on("offer", ({ conversationId, sdp, fromUserId }) => {
       const userId = socket.userId;
       const targetSocket = users[fromUserId];
@@ -196,13 +194,13 @@ export default function setupVideoCall(io) {
           conversationId,
           sdp 
         });
-        console.log("📤 Offer envoyé à:", fromUserId);
+        console.log("Offer envoyé à:", fromUserId);
       } else {
         socket.emit("call-error", { message: "Utilisateur cible non connecté" });
       }
     });
 
-    // 🔹 ANSWER (WebRTC)
+    // ANSWER (WebRTC)
     socket.on("answer", ({ conversationId, sdp, fromUserId }) => {
       const userId = socket.userId;
       const targetSocket = users[fromUserId];
@@ -213,11 +211,11 @@ export default function setupVideoCall(io) {
           fromUsername: socket.username,
           conversationId 
         });
-        console.log("📥 Answer envoyé à:", fromUserId);
+        console.log("Answer envoyé à:", fromUserId);
       }
     });
 
-    // 🔹 ICE CANDIDATE (WebRTC)
+    // ICE CANDIDATE (WebRTC)
     socket.on("ice-candidate", ({ conversationId, candidate, fromUserId }) => {
       const userId = socket.userId;
       const targetSocket = users[fromUserId];
@@ -231,7 +229,7 @@ export default function setupVideoCall(io) {
       }
     });
 
-    // 🔹 Raccrocher
+    // Raccrocher
     socket.on("hang-up", ({ conversationId, fromUserId }) => {
       const userId = socket.userId;
       const targetSocket = users[fromUserId];
@@ -248,10 +246,10 @@ export default function setupVideoCall(io) {
         currentSharer = null;
       }
       
-      console.log("📴 Appel raccroché:", { fromUserId: userId, toUserId: fromUserId });
+      console.log("Appel raccroché:", { fromUserId: userId, toUserId: fromUserId });
     });
 
-    // 🔹 Partage d'écran : Start
+    // Partage d'écran : Start
     socket.on("start-screen-share", ({ conversationId, toUserId }) => {
       if (currentSharer === null) {
         currentSharer = socket.id;
@@ -261,14 +259,14 @@ export default function setupVideoCall(io) {
             fromUserId: socket.userId,
             fromUsername: socket.username
           });
-          console.log("🖥️ Partage d'écran démarré vers:", toUserId);
+          console.log("Partage d'écran démarré vers:", toUserId);
         }
       } else {
         socket.emit("screen-share-denied", { message: "Quelqu'un partage déjà son écran" });
       }
     });
 
-    // 🔹 Partage d'écran : Stop
+    // Partage d'écran : Stop
     socket.on("stop-screen-share", ({ conversationId, toUserId }) => {
       if (currentSharer === socket.id) {
         currentSharer = null;
@@ -278,12 +276,12 @@ export default function setupVideoCall(io) {
             fromUserId: socket.userId,
             fromUsername: socket.username
           });
-          console.log("🖥️ Partage d'écran arrêté");
+          console.log("Partage d'écran arrêté");
         }
       }
     });
 
-    // 🔹 Mettre en pause/reprendre le flux vidéo
+    // Mettre en pause/reprendre le flux vidéo
     socket.on("toggle-video", ({ conversationId, toUserId, isVideoOn }) => {
       const targetSocket = users[toUserId];
       if (targetSocket) {
@@ -295,7 +293,7 @@ export default function setupVideoCall(io) {
       }
     });
 
-    // 🔹 Mettre en sourdine/reprendre l'audio
+    // Mettre en sourdine/reprendre l'audio
     socket.on("toggle-audio", ({ conversationId, toUserId, isAudioOn }) => {
       const targetSocket = users[toUserId];
       if (targetSocket) {
@@ -307,7 +305,7 @@ export default function setupVideoCall(io) {
       }
     });
 
-    // 🔹 Envoyer un message texte pendant l'appel
+    // Envoyer un message texte pendant l'appel
     socket.on("call-message", ({ conversationId, toUserId, message }) => {
       const targetSocket = users[toUserId];
       if (targetSocket) {
@@ -320,7 +318,7 @@ export default function setupVideoCall(io) {
       }
     });
 
-    // 🔹 ÉVÉNEMENT POUR S'ENREGISTRER MANUELLEMENT (au cas où)
+    // ÉVÉNEMENT POUR S'ENREGISTRER MANUELLEMENT (au cas où)
     socket.on("register-user", (userId) => {
       if (socket.userId && socket.userId === userId) {
         users[userId] = socket.id;
@@ -328,7 +326,7 @@ export default function setupVideoCall(io) {
       }
     });
 
-    // 🔹 VÉRIFIER SI UN UTILISATEUR EST CONNECTÉ
+    // VÉRIFIER SI UN UTILISATEUR EST CONNECTÉ
     socket.on("check-user-online", ({ userId }) => {
       const isOnline = users[userId] !== undefined;
       socket.emit("user-online-status", {
@@ -338,7 +336,7 @@ export default function setupVideoCall(io) {
       });
     });
 
-    // 🔹 DÉCONNEXION
+    // DÉCONNEXION
     socket.on("disconnect", () => {
       console.log("Socket vidéo déconnecté:", socket.id, "- User:", socket.userId);
       
@@ -351,20 +349,17 @@ export default function setupVideoCall(io) {
       // Si un partage d'écran était en cours → notifier les autres
       if (currentSharer === socket.id) {
         currentSharer = null;
-        console.log("🖥️ Partage d'écran arrêté (déconnexion)");
+        console.log("Partage d'écran arrêté (déconnexion)");
       }
-
-      // Notifier tous les utilisateurs qui étaient en appel avec cet utilisateur
-      // (Cette logique serait à compléter si tu veux notifier automatiquement)
     });
 
-    // 🔹 GESTION DES ERREURS
+    // GESTION DES ERREURS
     socket.on("error", (error) => {
-      console.error("💥 Erreur socket vidéo:", error);
+      console.error("Erreur socket vidéo:", error);
     });
   });
 
-  // 🔹 FONCTION UTILITAIRE POUR EXPORTER LES UTILISATEURS CONNECTÉS
+  // FONCTION UTILITAIRE POUR EXPORTER LES UTILISATEURS CONNECTÉS
   const getConnectedUsers = () => {
     return users;
   };
