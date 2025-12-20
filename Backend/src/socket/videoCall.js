@@ -185,9 +185,14 @@ export default function setupVideoCall(io) {
 
     // OFFER (WebRTC)
     socket.on("offer", ({ conversationId, sdp, fromUserId }) => {
-      const userId = socket.userId;
-      const targetSocket = users[fromUserId];
-      if (targetSocket) {
+      try {
+        if (!fromUserId || !users[fromUserId]) {
+          console.warn("⚠️ Tentative d'envoi d'OFFER à un utilisateur non connecté:", fromUserId);
+          return socket.emit("call-error", { message: "Utilisateur cible non connecté" });
+        }
+
+        const userId = socket.userId;
+        const targetSocket = users[fromUserId];
         io.to(targetSocket).emit("offer", { 
           fromUserId: userId, 
           fromUsername: socket.username,
@@ -195,16 +200,22 @@ export default function setupVideoCall(io) {
           sdp 
         });
         console.log("Offer envoyé à:", fromUserId);
-      } else {
-        socket.emit("call-error", { message: "Utilisateur cible non connecté" });
+      } catch (error) {
+        console.error("❌ Erreur lors de l'envoi de l'OFFER:", error);
+        socket.emit("call-error", { message: "Erreur lors de l'envoi de l'OFFER" });
       }
     });
 
     // ANSWER (WebRTC)
     socket.on("answer", ({ conversationId, sdp, fromUserId }) => {
-      const userId = socket.userId;
-      const targetSocket = users[fromUserId];
-      if (targetSocket) {
+      try {
+        if (!fromUserId || !users[fromUserId]) {
+          console.warn("⚠️ Tentative d'envoi d'ANSWER à un utilisateur non connecté:", fromUserId);
+          return;
+        }
+
+        const userId = socket.userId;
+        const targetSocket = users[fromUserId];
         io.to(targetSocket).emit("answer", { 
           sdp, 
           fromUserId: userId,
@@ -212,41 +223,57 @@ export default function setupVideoCall(io) {
           conversationId 
         });
         console.log("Answer envoyé à:", fromUserId);
+      } catch (error) {
+        console.error("❌ Erreur lors de l'envoi de l'ANSWER:", error);
       }
     });
 
     // ICE CANDIDATE (WebRTC)
     socket.on("ice-candidate", ({ conversationId, candidate, fromUserId }) => {
-      const userId = socket.userId;
-      const targetSocket = users[fromUserId];
-      if (targetSocket) {
+      try {
+        if (!fromUserId || !users[fromUserId] || !candidate) {
+          return; // Silencieusement ignorer les candidats mal formés
+        }
+
+        const userId = socket.userId;
+        const targetSocket = users[fromUserId];
         io.to(targetSocket).emit("ice-candidate", { 
           candidate, 
           fromUserId: userId,
           fromUsername: socket.username,
           conversationId 
         });
+      } catch (error) {
+        console.error("❌ Erreur lors de l'envoi du ICE candidate:", error);
       }
     });
 
     // Raccrocher
-    socket.on("hang-up", ({ conversationId, fromUserId }) => {
-      const userId = socket.userId;
-      const targetSocket = users[fromUserId];
-      if (targetSocket) {
-        io.to(targetSocket).emit("hang-up", { 
-          fromUserId: userId,
-          fromUsername: socket.username,
-          conversationId 
+    socket.on("hang-up", ({ conversationId, toUserId }) => {
+      try {
+        const userId = socket.userId;
+        const targetUserId = toUserId || Object.keys(users).find(uid => {
+          // Si on n'a pas toUserId, chercher l'autre participant dans la conversation
+          return uid !== userId;
         });
-      }
+        
+        const targetSocket = users[targetUserId];
+        if (targetSocket) {
+          io.to(targetSocket).emit("hang-up", { 
+            fromUserId: userId,
+            fromUsername: socket.username,
+            conversationId 
+          });
+          console.log("Appel raccroché:", { fromUserId: userId, toUserId: targetUserId });
+        }
 
-      // Si l'appelant partageait son écran → libérer
-      if (currentSharer === socket.id) {
-        currentSharer = null;
+        // Si l'appelant partageait son écran → libérer
+        if (currentSharer === socket.id) {
+          currentSharer = null;
+        }
+      } catch (error) {
+        console.error("❌ Erreur lors du hang-up:", error);
       }
-      
-      console.log("Appel raccroché:", { fromUserId: userId, toUserId: fromUserId });
     });
 
     // Partage d'écran : Start
@@ -283,38 +310,47 @@ export default function setupVideoCall(io) {
 
     // Mettre en pause/reprendre le flux vidéo
     socket.on("toggle-video", ({ conversationId, toUserId, isVideoOn }) => {
-      const targetSocket = users[toUserId];
-      if (targetSocket) {
+      try {
+        if (!toUserId || !users[toUserId]) return;
+        const targetSocket = users[toUserId];
         io.to(targetSocket).emit("video-toggled", {
           fromUserId: socket.userId,
           fromUsername: socket.username,
           isVideoOn
         });
+      } catch (error) {
+        console.error("❌ Erreur toggle-video:", error);
       }
     });
 
     // Mettre en sourdine/reprendre l'audio
     socket.on("toggle-audio", ({ conversationId, toUserId, isAudioOn }) => {
-      const targetSocket = users[toUserId];
-      if (targetSocket) {
+      try {
+        if (!toUserId || !users[toUserId]) return;
+        const targetSocket = users[toUserId];
         io.to(targetSocket).emit("audio-toggled", {
           fromUserId: socket.userId,
           fromUsername: socket.username,
           isAudioOn
         });
+      } catch (error) {
+        console.error("❌ Erreur toggle-audio:", error);
       }
     });
 
     // Envoyer un message texte pendant l'appel
     socket.on("call-message", ({ conversationId, toUserId, message }) => {
-      const targetSocket = users[toUserId];
-      if (targetSocket) {
+      try {
+        if (!toUserId || !users[toUserId] || !message) return;
+        const targetSocket = users[toUserId];
         io.to(targetSocket).emit("call-message-received", {
           fromUserId: socket.userId,
           fromUsername: socket.username,
           message,
           timestamp: new Date()
         });
+      } catch (error) {
+        console.error("❌ Erreur call-message:", error);
       }
     });
 

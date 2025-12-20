@@ -12,6 +12,7 @@ export const AppelProvider = ({ children }) => {
   const [currentCall, setCurrentCall] = useState(null);
   const [incomingCall, setIncomingCall] = useState(null);
   const [showCallModal, setShowCallModal] = useState(false);
+  const [callType, setCallType] = useState('video'); // 'video' ou 'audio'
   const socketRef = React.useRef(null);
   const ringtoneRef = React.useRef(null);
 
@@ -100,7 +101,7 @@ export const AppelProvider = ({ children }) => {
     }
   };
 
-  const startCall = useCallback((conversation) => {
+  const startCall = useCallback((conversation, type = 'video') => {
     if (!socketRef.current?.connected || !user) {
       console.error('Socket non connecté ou utilisateur non authentifié');
       return;
@@ -116,20 +117,22 @@ export const AppelProvider = ({ children }) => {
       return;
     }
 
-    console.log('📞 Démarrage appel vers:', otherParticipant._id);
+    console.log('📞 Démarrage appel ' + type + ' vers:', otherParticipant._id);
 
-    // CORRECTION: Envoyer seulement les paramètres attendus par le backend
+    // Envoyer le type d'appel au backend
     socketRef.current.emit('initiate-call', {
       conversationId: conversation._id,
-      callType: 'video'
+      callType: type
     });
 
     // Définir l'appel en cours
+    setCallType(type);
     setCurrentCall({
       conversation,
       isInitiator: true,
       targetUserId: otherParticipant._id,
-      targetUsername: otherParticipant.username
+      targetUsername: otherParticipant.username,
+      callType: type
     });
   }, [user]);
 
@@ -141,13 +144,14 @@ export const AppelProvider = ({ children }) => {
     // Arrêter le son
     stopRingtone();
 
-    // CORRECTION: Envoyer les bons paramètres
+    // Envoyer les bons paramètres
     socketRef.current.emit('answer-call', {
       conversationId: incomingCall.conversationId,
       fromUserId: incomingCall.fromUserId
     });
 
     // Définir l'appel en cours
+    setCallType(incomingCall.callType || 'video');
     setCurrentCall({
       conversation: {
         _id: incomingCall.conversationId,
@@ -155,6 +159,8 @@ export const AppelProvider = ({ children }) => {
       },
       isInitiator: false,
       targetUserId: incomingCall.fromUserId,
+      targetUsername: incomingCall.fromUsername,
+      callType: incomingCall.callType || 'video',
       targetUsername: incomingCall.fromUsername
     });
 
@@ -184,7 +190,7 @@ export const AppelProvider = ({ children }) => {
     if (currentCall && socketRef.current?.connected) {
       socketRef.current.emit('hang-up', {
         conversationId: currentCall.conversation?._id,
-        fromUserId: user?._id
+        toUserId: currentCall.targetUserId
       });
     }
     
@@ -195,13 +201,17 @@ export const AppelProvider = ({ children }) => {
 
   const value = {
     currentCall,
+    setCurrentCall,
     incomingCall,
     showCallModal,
+    callType,
+    setCallType,
     startCall,
     acceptIncomingCall,
     rejectIncomingCall,
     endCall,
-    socket: socketRef.current
+    socket: socketRef.current,
+    stopRingtone
   };
 
   return (

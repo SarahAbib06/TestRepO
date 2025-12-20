@@ -2,13 +2,12 @@
 import { useEffect, useRef, useState } from "react";
 import { useAppel } from "../context/AppelContext";
 import { useAuth } from "../hooks/useAuth";
-import io from "socket.io-client";
 
 const SIGNALING_SERVER = "http://localhost:5000";
 
 export default function VideoCall() {
   const { user } = useAuth();
-  const { currentCall, endCall } = useAppel();
+  const { currentCall, endCall, socket: globalSocket, setCurrentCall, stopRingtone, callType } = useAppel();
   
   const [status, setStatus] = useState(currentCall?.isInitiator ? "Appel en cours..." : "Appel accepté");
   const [isMuted, setIsMuted] = useState(false);
@@ -19,7 +18,6 @@ export default function VideoCall() {
   const [isPeerConnected, setIsPeerConnected] = useState(false);
 
   const pcRef = useRef(null);
-  const socketRef = useRef(null);
   const localVideoRef = useRef(null);
   const remoteVideoRef = useRef(null);
   const localStreamRef = useRef(null);
@@ -28,8 +26,8 @@ export default function VideoCall() {
   const pendingIceCandidatesRef = useRef([]);
   const isInitializedRef = useRef(false);
 
-  // Si pas d'appel en cours, ne rien afficher
-  if (!currentCall) {
+  // Si pas d'appel en cours ou pas vidéo, ne rien afficher
+  if (!currentCall || callType !== 'video') {
     return null;
   }
 
@@ -68,11 +66,6 @@ export default function VideoCall() {
       pcRef.current = null;
     }
 
-    if (socketRef.current && socketRef.current.connected) {
-      socketRef.current.disconnect();
-      socketRef.current = null;
-    }
-
     if (localVideoRef.current) {
       localVideoRef.current.srcObject = null;
     }
@@ -87,14 +80,15 @@ export default function VideoCall() {
   const handleEndCall = () => {
     console.log("📞 Raccrochage de l'appel...");
     
-    if (socketRef.current?.connected) {
-      socketRef.current.emit("hang-up", {
+    if (globalSocket?.connected) {
+      globalSocket.emit("hang-up", {
         conversationId: currentCall.conversation?._id,
-        fromUserId: user?._id,
+        toUserId: currentCall.targetUserId
       });
     }
     
     cleanupResources();
+    stopRingtone();
     endCall();
   };
 
@@ -108,8 +102,8 @@ export default function VideoCall() {
       });
       setIsMuted(!newMuteState);
       
-      if (socketRef.current?.connected && currentCall?.targetUserId) {
-        socketRef.current.emit("toggle-audio", {
+      if (globalSocket?.connected && currentCall?.targetUserId) {
+        globalSocket.emit("toggle-audio", {
           conversationId: currentCall.conversation?._id,
           toUserId: currentCall.targetUserId,
           isAudioOn: newMuteState
@@ -128,8 +122,8 @@ export default function VideoCall() {
       });
       setCameraOff(!newCameraState);
       
-      if (socketRef.current?.connected && currentCall?.targetUserId) {
-        socketRef.current.emit("toggle-video", {
+      if (globalSocket?.connected && currentCall?.targetUserId) {
+        globalSocket.emit("toggle-video", {
           conversationId: currentCall.conversation?._id,
           toUserId: currentCall.targetUserId,
           isVideoOn: newCameraState
@@ -163,8 +157,8 @@ export default function VideoCall() {
       setCameraOff(false);
       setStatus("Partage d'écran actif");
 
-      if (socketRef.current?.connected && currentCall?.targetUserId) {
-        socketRef.current.emit("start-screen-share", {
+      if (globalSocket?.connected && currentCall?.targetUserId) {
+        globalSocket.emit("start-screen-share", {
           conversationId: currentCall.conversation?._id,
           toUserId: currentCall.targetUserId
         });
@@ -204,8 +198,8 @@ export default function VideoCall() {
       setIsSharing(false);
       setStatus("Retour à la caméra");
 
-      if (socketRef.current?.connected && currentCall?.targetUserId) {
-        socketRef.current.emit("stop-screen-share", {
+      if (globalSocket?.connected && currentCall?.targetUserId) {
+        globalSocket.emit("stop-screen-share", {
           conversationId: currentCall.conversation?._id,
           toUserId: currentCall.targetUserId
         });
@@ -333,16 +327,20 @@ export default function VideoCall() {
 
   // Écouter les événements socket
   useEffect(() => {
-    if (!socketRef.current || !currentCall) return;
+    if (!globalSocket || !currentCall) {
+      console.log("⏳ En attente du socket global et de l'appel...");
+      return;
+    }
 
-    const socket = socketRef.current;
+    const socket = globalSocket;
+    console.log("🔗 Configuration des écouteurs socket...");
 
     const handleOffer = async ({ sdp, fromUserId }) => {
-      console.log("📞 OFFER reçue de:", fromUserId);
+      console.log("📨 OFFER reçue de:", fromUserId);
       
       if (!pcRef.current) {
-        console.error("❌ PeerConnection non initialisée");
-        return;
+        console.log("🔗 Création PeerConnection (récepteur)...");
+        createPeerConnection();
       }
 
       try {
@@ -425,6 +423,7 @@ export default function VideoCall() {
       console.log("📞 Appel raccroché par:", fromUserId);
       setStatus("Appel terminé par l'autre participant");
       cleanupResources();
+      stopRingtone();
       endCall();
     };
 
@@ -450,6 +449,7 @@ export default function VideoCall() {
 
     // Nettoyer les écouteurs
     return () => {
+      console.log("🧹 Nettoyage des écouteurs socket");
       socket.off("offer", handleOffer);
       socket.off("answer", handleAnswer);
       socket.off("ice-candidate", handleIceCandidate);
@@ -457,12 +457,12 @@ export default function VideoCall() {
       socket.off("start-screen-share", handleScreenShareStart);
       socket.off("stop-screen-share", handleScreenShareStop);
     };
-  }, [currentCall, endCall, user]);
+  }, [currentCall, endCall, user, globalSocket, stopRingtone]);
 
   // Initialisation principale
   useEffect(() => {
-    if (isInitializedRef.current) {
-      console.log("⚠️ Déjà initialisé, skip...");
+    if (isInitializedRef.current || !globalSocket) {
+      console.log("⚠️ Déjà initialisé ou socket non prêt, skip...");
       return;
     }
 
@@ -471,52 +471,11 @@ export default function VideoCall() {
         isInitializedRef.current = true;
         console.log("🚀 Initialisation de l'appel...");
 
-        // Obtenir le token
-        const token = localStorage.getItem('token') || user?.token;
-        if (!token) {
-          console.error("❌ Token non trouvé");
-          setStatus("Token non trouvé");
-          return;
-        }
-
-        // Initialiser le socket
-        if (!socketRef.current) {
-          console.log("🔌 Connexion socket vidéo...");
-          socketRef.current = io(SIGNALING_SERVER, {
-            auth: { token },
-            transports: ['websocket', 'polling'],
-            reconnection: true,
-            reconnectionAttempts: 3,
-            reconnectionDelay: 1000
-          });
-
-          const socket = socketRef.current;
-
-          socket.on("connect", () => {
-            console.log("✅ Socket vidéo connecté:", socket.id);
-            // S'enregistrer auprès du serveur
-            socket.emit("register-user", user?._id);
-          });
-
-          socket.on("video-auth-success", (data) => {
-            console.log("🔐 Auth vidéo réussie pour:", data.userId);
-          });
-
-          socket.on("connect_error", (error) => {
-            console.error("❌ Erreur connexion socket:", error);
-            setStatus("Erreur de connexion au serveur");
-          });
-        }
-
-        // Attendre que le socket soit connecté
-        if (!socketRef.current.connected) {
+        // Vérifier que le socket est connecté
+        if (!globalSocket.connected) {
           console.log("⏳ En attente de connexion socket...");
           await new Promise((resolve) => {
-            if (socketRef.current.connected) {
-              resolve();
-            } else {
-              socketRef.current.once("connect", resolve);
-            }
+            globalSocket.once("connect", resolve);
           });
         }
 
@@ -561,7 +520,7 @@ export default function VideoCall() {
             
             console.log("📤 Envoi de l'OFFER à:", currentCall.targetUserId);
             
-            socketRef.current.emit("offer", {
+            globalSocket.emit("offer", {
               conversationId: currentCall.conversation?._id,
               sdp: offer,
               fromUserId: user?._id
@@ -588,11 +547,9 @@ export default function VideoCall() {
 
     return () => {
       console.log("🧹 Nettoyage du composant VideoCall");
-      if (!isInitializedRef.current) {
-        cleanupResources();
-      }
+      cleanupResources();
     };
-  }, [currentCall, user]);
+  }, [currentCall, user, globalSocket]);
 
   const otherUser = currentCall.targetUsername || "Utilisateur";
 
