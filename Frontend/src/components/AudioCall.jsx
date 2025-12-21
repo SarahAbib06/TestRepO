@@ -5,7 +5,7 @@ import { useAuth } from "../hooks/useAuth";
 
 export default function AudioCall() {
   const { user } = useAuth();
-  const { currentCall, endCall, socket: globalSocket, setCurrentCall, stopRingtone, callType } = useAppel();
+  const { currentCall, endCall, socket: globalSocket, setCurrentCall, stopRingtone, callType, callAccepted } = useAppel();
   
   const [status, setStatus] = useState(currentCall?.isInitiator ? "Appel en cours..." : "Appel accepté");
   const [isMuted, setIsMuted] = useState(false);
@@ -368,6 +368,13 @@ export default function AudioCall() {
         console.log("✅ Stream audio obtenu");
 
         // Créer la PeerConnection
+        // Si on est l'initiateur, attendre l'acceptation distante avant de créer l'OFFER
+        if (currentCall.isInitiator && !callAccepted) {
+          console.log("⏳ Initiateur audio - en attente d'acceptation distante...");
+          setStatus("En attente d'acceptation...");
+          return;
+        }
+
         createPeerConnection();
 
         // Si on est l'initiateur, créer et envoyer une OFFER
@@ -424,7 +431,7 @@ export default function AudioCall() {
       console.log("🧹 Nettoyage du composant AudioCall");
       cleanupResources();
     };
-  }, [currentCall, user, globalSocket, callType]);
+  }, [currentCall, user, globalSocket, callType, callAccepted]);
 
   const otherUser = currentCall.targetUsername || "Utilisateur";
 

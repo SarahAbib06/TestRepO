@@ -13,6 +13,7 @@ export const AppelProvider = ({ children }) => {
   const [incomingCall, setIncomingCall] = useState(null);
   const [showCallModal, setShowCallModal] = useState(false);
   const [callType, setCallType] = useState('video'); // 'video' ou 'audio'
+  const [callAccepted, setCallAccepted] = useState(false); // indique si l'appel a été accepté par la cible
   const socketRef = React.useRef(null);
   const ringtoneRef = React.useRef(null);
 
@@ -46,9 +47,10 @@ export const AppelProvider = ({ children }) => {
       playRingtone();
     });
 
-    // Appel accepté
+    // Appel accepté (notification UI : la cible a accepté l'appel)
     socketRef.current.on('call-answered', (data) => {
-      console.log('✅ Appel accepté:', data);
+      console.log('✅ Appel accepté (notif):', data);
+      setCallAccepted(true);
     });
 
     // Appel refusé
@@ -56,6 +58,7 @@ export const AppelProvider = ({ children }) => {
       console.log('❌ Appel refusé:', data);
       setShowCallModal(false);
       setIncomingCall(null);
+      setCallAccepted(false);
       stopRingtone();
     });
 
@@ -65,6 +68,7 @@ export const AppelProvider = ({ children }) => {
       if (incomingCall?.fromUserId === data.fromUserId) {
         setShowCallModal(false);
         setIncomingCall(null);
+        setCallAccepted(false);
         stopRingtone();
       }
     });
@@ -150,6 +154,8 @@ export const AppelProvider = ({ children }) => {
       targetUsername: otherParticipant.username,
       callType: type
     };
+    // Tant que la cible n'a pas accepté, callAccepted reste false
+    setCallAccepted(false);
     console.log('📋 Setting currentCall:', callObject);
     setCurrentCall(callObject);
   }, [user]);
@@ -185,6 +191,18 @@ export const AppelProvider = ({ children }) => {
     setCallType(incomingCall.callType || 'video');
     setCurrentCall(callObject);
 
+    // Notifier le serveur / appelant que l'on accepte (handshake UI)
+    try {
+      socketRef.current.emit('answer-call', {
+        conversationId: incomingCall.conversationId,
+        fromUserId: incomingCall.fromUserId
+      });
+      // Marquer accepted côté local (événement 'call-answered' arrive aussi côté appelant)
+      setCallAccepted(true);
+    } catch (e) {
+      console.warn('Impossible d\'émettre answer-call:', e);
+    }
+
     // Fermer le modal
     setShowCallModal(false);
     setIncomingCall(null);
@@ -205,6 +223,7 @@ export const AppelProvider = ({ children }) => {
     stopRingtone();
     setShowCallModal(false);
     setIncomingCall(null);
+    setCallAccepted(false);
   }, [incomingCall, user]);
 
   const endCall = useCallback(() => {
@@ -218,6 +237,7 @@ export const AppelProvider = ({ children }) => {
     setCurrentCall(null);
     setIncomingCall(null);
     setShowCallModal(false);
+    setCallAccepted(false);
   }, [currentCall, user]);
 
   const value = {
@@ -227,6 +247,7 @@ export const AppelProvider = ({ children }) => {
     showCallModal,
     callType,
     setCallType,
+    callAccepted,
     startCall,
     acceptIncomingCall,
     rejectIncomingCall,

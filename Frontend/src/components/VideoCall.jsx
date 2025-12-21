@@ -5,7 +5,7 @@ import { useAuth } from "../hooks/useAuth";
 
 export default function VideoCall() {
   const { user } = useAuth();
-  const { currentCall, endCall, socket: globalSocket, callType, stopRingtone } = useAppel();
+  const { currentCall, endCall, socket: globalSocket, callType, stopRingtone, callAccepted } = useAppel();
   
   const [status, setStatus] = useState("Initialisation...");
   const [isMuted, setIsMuted] = useState(false);
@@ -298,6 +298,13 @@ export default function VideoCall() {
     }
 
     const init = async () => {
+      // Si on est initiateur, attendre l'acceptation distante avant d'envoyer l'OFFER
+      if (currentCall.isInitiator && !callAccepted) {
+        console.log("⏳ Initiateur - en attente d'acceptation distante...");
+        setStatus("En attente d'acceptation...");
+        return;
+      }
+
       isInitializedRef.current = callKey;
       
       try {
@@ -322,7 +329,7 @@ export default function VideoCall() {
         // Créer PC
         createPeerConnection();
 
-        // Si initiateur, envoyer OFFER
+        // Si initiateur, envoyer OFFER (seul cas où l'appel a été accepté)
         if (currentCall.isInitiator) {
           console.log("📤 Création OFFER");
           console.log("🔍 Vérification targetUserId:", currentCall.targetUserId);
@@ -362,7 +369,7 @@ export default function VideoCall() {
     init();
 
     return () => cleanupResources();
-  }, [currentCall, globalSocket]);
+  }, [currentCall, globalSocket, callAccepted]);
 
   return (
     <div style={{
