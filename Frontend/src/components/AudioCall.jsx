@@ -129,21 +129,34 @@ export default function AudioCall() {
 
       // Écouter les tracks distantes
       pc.ontrack = (event) => {
-        console.log("🎬 Track audio distant reçue");
-        
+        console.log("🎬 Track audio distant reçue id:", event.track.id);
+
+        const localIds = localStreamRef.current ? localStreamRef.current.getTracks().map(t => t.id) : [];
+        const externalStream = new MediaStream();
         if (event.streams && event.streams[0]) {
-          remoteStreamRef.current.getTracks().forEach(track => {
-            remoteStreamRef.current.removeTrack(track);
+          event.streams[0].getTracks().forEach(track => {
+            const isLocal = localIds.includes(track.id);
+            console.log('➕ Candidate audio track:', track.id, 'isLocal:', isLocal);
+            if (!isLocal) {
+              externalStream.addTrack(track);
+              console.log('✅ Ajout track audio distante externe:', track.id);
+            } else {
+              console.log('⚠️ Ignorée (track locale détectée) :', track.id);
+            }
           });
-          
-          event.streams[0].getTracks().forEach((track) => {
-            console.log("➕ Ajout track audio distant");
-            remoteStreamRef.current.addTrack(track);
-          });
-          
-          if (remoteAudioRef.current) {
-            remoteAudioRef.current.srcObject = remoteStreamRef.current;
-          }
+        }
+
+        if (externalStream.getTracks().length === 0) {
+          console.log('⚠️ Aucun track audio externe détecté — possible loopback, on ignore');
+          return;
+        }
+
+        remoteStreamRef.current.getTracks().forEach(t => remoteStreamRef.current.removeTrack(t));
+        externalStream.getTracks().forEach(t => remoteStreamRef.current.addTrack(t));
+        if (remoteAudioRef.current) {
+          remoteAudioRef.current.srcObject = remoteStreamRef.current;
+          remoteAudioRef.current.muted = false;
+          remoteAudioRef.current.play().catch(e => console.warn('Impossible de play() l\'audio distante:', e && e.message));
         }
       };
 
@@ -225,6 +238,11 @@ export default function AudioCall() {
     console.log("🔗 Configuration des écouteurs socket audio...");
 
     const handleOffer = async ({ sdp, fromUserId, callId }) => {
+      // Ignore les signaux provenant de soi-même (prévenir boucle locale)
+      if (fromUserId === user?._id) {
+        console.log('⚠️ Ignoring OFFER from self', fromUserId);
+        return;
+      }
       console.log("📨 OFFER reçue de:", fromUserId, "callId:", callId);
       if (callId && currentCall.callId && callId !== currentCall.callId) {
         console.log('⚠️ OFFER pour un autre callId, ignore');
@@ -271,6 +289,11 @@ export default function AudioCall() {
     };
 
     const handleAnswer = async ({ sdp, fromUserId, callId }) => {
+      // Ignore les signaux provenant de soi-même (prévenir boucle locale)
+      if (fromUserId === user?._id) {
+        console.log('⚠️ Ignoring ANSWER from self', fromUserId);
+        return;
+      }
       console.log("📥 ANSWER reçue de:", fromUserId, "callId:", callId);
       if (callId && currentCall.callId && callId !== currentCall.callId) {
         console.log('⚠️ ANSWER pour un autre callId, ignore');
@@ -298,6 +321,11 @@ export default function AudioCall() {
     };
 
     const handleIceCandidate = async ({ candidate, fromUserId, callId }) => {
+      // Ignore les signaux provenant de soi-même
+      if (fromUserId === user?._id) {
+        console.log('⚠️ Ignoring ICE candidate from self', fromUserId);
+        return;
+      }
       if (callId && currentCall.callId && callId !== currentCall.callId) {
         console.log('⚠️ ICE candidate pour un autre callId, ignore');
         return;

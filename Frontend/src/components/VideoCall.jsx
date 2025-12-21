@@ -80,17 +80,53 @@ export default function VideoCall() {
 
     // Écouter les tracks distantes
     pc.ontrack = (event) => {
-      console.log("🎬 *** TRACK DISTANT REÇU ***", event.track.kind);
+      console.log("🎬 *** TRACK DISTANT REÇU ***", event.track.kind, "id:", event.track.id);
+
+      // Détecter si la track distante est en réalité notre propre track (loopback)
+      const localIds = localStreamRef.current ? localStreamRef.current.getTracks().map(t => t.id) : [];
+
+      // Construire une MediaStream ne contenant que les tracks externes
+      const externalStream = new MediaStream();
       if (event.streams && event.streams[0]) {
-        remoteStreamRef.current.getTracks().forEach(t => remoteStreamRef.current.removeTrack(t));
         event.streams[0].getTracks().forEach(t => {
-          console.log("➕ Ajout track distant:", t.kind);
-          remoteStreamRef.current.addTrack(t);
+          const isLocal = localIds.includes(t.id);
+          console.log('➕ Candidate track distant:', t.kind, 'id:', t.id, 'isLocal:', isLocal);
+          if (!isLocal) {
+            externalStream.addTrack(t);
+            console.log('✅ Ajout track distante externe:', t.kind, 'id:', t.id);
+          } else {
+            console.log('⚠️ Ignorée (track locale détectée) :', t.kind, 'id:', t.id);
+          }
         });
       }
+
+      const externalTracks = externalStream.getTracks();
+      if (externalTracks.length === 0) {
+        console.log('⚠️ Aucun track externe détecté — possible loopback, on ignore');
+        return;
+      }
+
+      // Remplacer le remoteStream par le stream externe filtré
+      remoteStreamRef.current.getTracks().forEach(t => remoteStreamRef.current.removeTrack(t));
+      externalTracks.forEach(t => remoteStreamRef.current.addTrack(t));
+
       if (remoteVideoRef.current) {
         remoteVideoRef.current.srcObject = remoteStreamRef.current;
+        // S'assurer que la vidéo distante n'est pas muette et tenter la lecture
+        remoteVideoRef.current.muted = false;
+        remoteVideoRef.current.play().catch(e => console.warn('Impossible de play() la vidéo distante:', e && e.message));
       }
+
+      try {
+        const recv = pc.getReceivers().map(r => r.track && {id: r.track.id, kind: r.track.kind});
+        const send = pc.getSenders().map(s => s.track && {id: s.track.id, kind: s.track.kind});
+        console.log('🔍 PC receivers:', recv);
+        console.log('🔍 PC senders:', send);
+        console.log('🔍 remoteStream tracks:', remoteStreamRef.current.getTracks().map(t => ({id: t.id, kind: t.kind})));
+      } catch (e) {
+        console.warn('Erreur diagnostic ontrack:', e && e.message);
+      }
+
       setIsPeerConnected(true);
       setStatus(`✅ Connecté avec ${currentCall.targetUsername}`);
       console.log("🎉 PeerConnection ÉTABLIE - vidéo distante REÇUE");
@@ -134,6 +170,18 @@ export default function VideoCall() {
       if (iceState === "connected" || iceState === "completed") {
         console.log("✅✅✅ ICE CONNECTED - VIDEO DOIT MARCHER MAINTENANT");
         setIsPeerConnected(true);
+        // Notifier l'autre pair que nous sommes connectés (aide la synchro UI)
+        try {
+          if (globalSocket?.connected && currentCall?.targetUserId) {
+            globalSocket.emit('call-established', {
+              conversationId: currentCall.conversation?._id,
+              toUserId: currentCall.targetUserId,
+              callId: currentCall.callId
+            });
+          }
+        } catch (e) {
+          console.warn('Impossible d\'envoyer call-established:', e.message);
+        }
       } else if (iceState === "checking") {
         console.log("⏳ En train de vérifier les candidats...");
         setStatus("Établissement connexion...");
@@ -163,12 +211,25 @@ export default function VideoCall() {
     if (!globalSocket) return;
 
     const handleOffer = async ({ sdp, fromUserId, callId }) => {
+      // Ignore les signaux provenant de soi-même (prévenir boucle locale)
+      if (fromUserId === user?._id) {
+        console.log('⚠️ Ignoring OFFER from self', fromUserId);
+        return;
+      }
       console.log("📨 OFFER reçu de:", fromUserId, "callId:", callId);
       if (callId && currentCall.callId && callId !== currentCall.callId) {
         console.log('⚠️ OFFER pour un autre callId, ignore');
         return;
       }
-      
+
+      // Si le composant n'a pas encore récupéré le stream local, attendre
+      let waitRetries = 0;
+      while (!localStreamRef.current && waitRetries < 50) {
+        console.log('⏳ Waiting for local stream before processing OFFER...');
+        await new Promise(r => setTimeout(r, 100));
+        waitRetries++;
+      }
+
       if (!pcRef.current) {
         console.log("🔗 Création PeerConnection car pas encore créée");
         createPeerConnection();
@@ -178,7 +239,7 @@ export default function VideoCall() {
         console.log("📥 Définition remoteDescription (OFFER)");
         await pcRef.current.setRemoteDescription(new RTCSessionDescription(sdp));
         console.log("✅ RemoteDescription définie - SDP type:", sdp.type);
-        
+
         // Traiter TOUS les ICE candidates en attente
         console.log(`🧊 Traitement de ${pendingIceCandidatesRef.current.length} ICE candidates en attente`);
         let addedCount = 0;
@@ -192,11 +253,11 @@ export default function VideoCall() {
         }
         console.log(`✅ ${addedCount}/${pendingIceCandidatesRef.current.length} ICE candidates ajoutés`);
         pendingIceCandidatesRef.current = [];
-        
+
         console.log("📤 Création ANSWER");
         const answer = await pcRef.current.createAnswer();
         await pcRef.current.setLocalDescription(answer);
-        
+
         console.log("📤 Envoi ANSWER");
         globalSocket.emit("answer", {
           conversationId: currentCall.conversation?._id,
@@ -204,7 +265,7 @@ export default function VideoCall() {
           toUserId: fromUserId,
           callId: currentCall.callId
         });
-        
+
         setStatus("Connexion établie - En attente de la vidéo...");
       } catch (error) {
         console.error("❌ Erreur OFFER:", error.message);
@@ -213,6 +274,11 @@ export default function VideoCall() {
     };
 
     const handleAnswer = async ({ sdp, fromUserId, callId }) => {
+      // Ignore les signaux provenant de soi-même (prévenir boucle locale)
+      if (fromUserId === user?._id) {
+        console.log('⚠️ Ignoring ANSWER from self', fromUserId);
+        return;
+      }
       console.log("📥 ANSWER reçu de:", fromUserId, "callId:", callId);
       if (callId && currentCall.callId && callId !== currentCall.callId) {
         console.log('⚠️ ANSWER pour un autre callId, ignore');
@@ -254,7 +320,16 @@ export default function VideoCall() {
       }
     };
 
-    const handleIceCandidate = async ({ candidate, fromUserId }) => {
+    const handleIceCandidate = async ({ candidate, fromUserId, callId }) => {
+      // Ignore les signaux provenant de soi-même
+      if (fromUserId === user?._id) {
+        console.log('⚠️ Ignoring ICE candidate from self', fromUserId);
+        return;
+      }
+      if (callId && currentCall.callId && callId !== currentCall.callId) {
+        console.log('⚠️ ICE candidate pour un autre callId, ignore');
+        return;
+      }
       if (!pcRef.current) {
         console.log("❌ PC pas initialisée pour ICE");
         return;
@@ -286,12 +361,22 @@ export default function VideoCall() {
     globalSocket.on("answer", handleAnswer);
     globalSocket.on("ice-candidate", handleIceCandidate);
     globalSocket.on("hang-up", handleHangUp);
+    // Réception d'une notification que l'autre pair a établi sa connexion
+    const handleCallEstablished = ({ fromUserId, callId }) => {
+      console.log('🔔 call-established reçu de', fromUserId, 'callId:', callId);
+      if (callId && currentCall.callId && callId === currentCall.callId) {
+        setIsPeerConnected(true);
+        setStatus(`✅ Connecté avec ${currentCall.targetUsername}`);
+      }
+    };
+    globalSocket.on('call-established', handleCallEstablished);
 
     return () => {
       globalSocket.off("offer", handleOffer);
       globalSocket.off("answer", handleAnswer);
       globalSocket.off("ice-candidate", handleIceCandidate);
       globalSocket.off("hang-up", handleHangUp);
+      globalSocket.off('call-established', handleCallEstablished);
     };
   }, [globalSocket, currentCall, stopRingtone, endCall]);
 

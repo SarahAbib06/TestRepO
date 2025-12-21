@@ -153,16 +153,37 @@ export default function setupVideoCall(io) {
     socket.on("answer-call", async ({ conversationId, fromUserId, callId }) => {
       try {
         const userId = socket.userId;
-        const targetSocket = users[fromUserId];
-        
-        if (targetSocket) {
-          io.to(targetSocket).emit("call-answered", {
+        console.log('📥 answer-call reçu:', { fromUserId, conversationId, callId, userId });
+
+        let targetSocketId = users[fromUserId];
+        if (!targetSocketId) {
+          console.warn('⚠️ answer-call: targetSocket introuvable pour', fromUserId, '- tentative résolution via conversation');
+          try {
+            const conv = await Conversation.findById(conversationId);
+            if (conv) {
+              const other = conv.Id_participant.find(p => p.toString() !== userId.toString());
+              if (other) {
+                targetSocketId = users[other.toString()];
+                console.log('🔍 answer-call: résolu autre participant ->', other.toString(), 'socketId:', targetSocketId);
+              }
+            }
+          } catch (e) {
+            console.warn('Erreur résolution conversation pour answer-call:', e.message);
+          }
+        }
+
+        if (targetSocketId && targetSocketId !== socket.id) {
+          io.to(targetSocketId).emit("call-answered", {
             fromUserId: userId,
             fromUsername: socket.username,
             conversationId,
             callId
           });
-          console.log("Appel accepté:", { fromUserId, toUserId: userId });
+          console.log("Appel accepté relayé:", { toSocket: targetSocketId, toUserId: fromUserId, fromUserId: userId, callId });
+        } else if (targetSocketId === socket.id) {
+          console.warn('⚠️ answer-call cible est le même socket que l\'émetteur, ignoré');
+        } else {
+          console.warn('⚠️ answer-call: impossible de trouver un socket cible pour', fromUserId);
         }
       } catch (error) {
         console.error("Erreur answer-call:", error);
@@ -378,6 +399,38 @@ export default function setupVideoCall(io) {
         }
       } catch (error) {
         console.error("❌ Erreur lors du hang-up:", error);
+      }
+    });
+
+    // Indiquer qu'un client a établi sa connexion WebRTC (pour synchroniser l'UI)
+    socket.on('call-established', async ({ conversationId, toUserId, callId }) => {
+      try {
+        const userId = socket.userId;
+        let resolvedToUserId = toUserId;
+        if (!toUserId || toUserId === userId || !users[toUserId]) {
+          try {
+            const conv = await Conversation.findById(conversationId);
+            if (conv) {
+              const other = conv.Id_participant.find(p => p.toString() !== userId.toString());
+              if (other) resolvedToUserId = other.toString();
+            }
+          } catch (e) {
+            console.warn('Impossible de résoudre toUserId depuis la conversation (call-established):', e.message);
+          }
+        }
+
+        if (resolvedToUserId && users[resolvedToUserId]) {
+          const targetSocket = users[resolvedToUserId];
+          io.to(targetSocket).emit('call-established', {
+            fromUserId: userId,
+            fromUsername: socket.username,
+            conversationId,
+            callId
+          });
+          console.log('🔗 call-established relayé de', userId, 'vers', resolvedToUserId);
+        }
+      } catch (e) {
+        console.error('Erreur call-established:', e.message);
       }
     });
 
