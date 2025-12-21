@@ -16,6 +16,7 @@ export const AppelProvider = ({ children }) => {
   const [callAccepted, setCallAccepted] = useState(false); // indique si l'appel a été accepté par la cible
   const socketRef = React.useRef(null);
   const ringtoneRef = React.useRef(null);
+  const currentCallRef = React.useRef(null);
 
   // Initialiser la connexion socket globale
   useEffect(() => {
@@ -50,7 +51,15 @@ export const AppelProvider = ({ children }) => {
     // Appel accepté (notification UI : la cible a accepté l'appel)
     socketRef.current.on('call-answered', (data) => {
       console.log('✅ Appel accepté (notif):', data);
-      setCallAccepted(true);
+      // Vérifier callId correspond en utilisant la ref à jour
+      const activeCall = currentCallRef.current;
+      if (activeCall && data.callId && activeCall.callId && data.callId === activeCall.callId) {
+        setCallAccepted(true);
+      } else if (!activeCall) {
+        console.log('⚠️ call-answered reçu mais pas de currentCall actif');
+      } else {
+        console.log('⚠️ call-answered reçu pour un autre callId', data.callId, activeCall.callId);
+      }
     });
 
     // Appel refusé
@@ -86,6 +95,11 @@ export const AppelProvider = ({ children }) => {
       stopRingtone();
     };
   }, [user]);
+
+  // Garder une ref du currentCall pour que les handlers socket voient la valeur la plus récente
+  useEffect(() => {
+    currentCallRef.current = currentCall;
+  }, [currentCall]);
 
   const playRingtone = () => {
     try {
@@ -139,10 +153,13 @@ export const AppelProvider = ({ children }) => {
 
     console.log('📞 Démarrage appel ' + type + ' vers:', otherParticipant._id);
 
+    // Générer un callId unique et envoyer au backend
+    const callId = `${Date.now()}-${Math.random().toString(36).slice(2,8)}`;
     // Envoyer le type d'appel au backend
     socketRef.current.emit('initiate-call', {
       conversationId: conversation._id,
-      callType: type
+      callType: type,
+      callId
     });
 
     // Définir l'appel en cours
@@ -150,6 +167,7 @@ export const AppelProvider = ({ children }) => {
     const callObject = {
       conversation,
       isInitiator: true,
+      callId,
       targetUserId: otherParticipant._id,
       targetUsername: otherParticipant.username,
       callType: type
@@ -185,25 +203,16 @@ export const AppelProvider = ({ children }) => {
       isInitiator: false,
       targetUserId: incomingCall.fromUserId,
       targetUsername: incomingCall.fromUsername,
+      callId: incomingCall.callId,
       callType: incomingCall.callType || 'video'
     };
     console.log('📋 Setting currentCall (incoming) avec isInitiator=false:', callObject);
     setCallType(incomingCall.callType || 'video');
     setCurrentCall(callObject);
 
-    // Notifier le serveur / appelant que l'on accepte (handshake UI)
-    try {
-      socketRef.current.emit('answer-call', {
-        conversationId: incomingCall.conversationId,
-        fromUserId: incomingCall.fromUserId
-      });
-      // Marquer accepted côté local (événement 'call-answered' arrive aussi côté appelant)
-      setCallAccepted(true);
-    } catch (e) {
-      console.warn('Impossible d\'émettre answer-call:', e);
-    }
-
-    // Fermer le modal
+    // Ne PAS émettre answer-call ici : on attend que le composant d'appel (Audio/Video)
+    // ait préparé son PeerConnection et son stream. L'émission sera faite depuis
+    // le composant d'appel une fois prêt (évite la race entre accept et handlers).
     setShowCallModal(false);
     setIncomingCall(null);
   }, [incomingCall, user]);
@@ -216,7 +225,8 @@ export const AppelProvider = ({ children }) => {
     // CORRECTION: Envoyer les bons paramètres
     socketRef.current.emit('reject-call', {
       conversationId: incomingCall.conversationId,
-      fromUserId: incomingCall.fromUserId
+      fromUserId: incomingCall.fromUserId,
+      callId: incomingCall.callId
     });
 
     // Arrêter le son et fermer
@@ -230,7 +240,8 @@ export const AppelProvider = ({ children }) => {
     if (currentCall && socketRef.current?.connected) {
       socketRef.current.emit('hang-up', {
         conversationId: currentCall.conversation?._id,
-        toUserId: currentCall.targetUserId
+        toUserId: currentCall.targetUserId,
+        callId: currentCall.callId
       });
     }
     
@@ -248,6 +259,7 @@ export const AppelProvider = ({ children }) => {
     callType,
     setCallType,
     callAccepted,
+    setCallAccepted,
     startCall,
     acceptIncomingCall,
     rejectIncomingCall,

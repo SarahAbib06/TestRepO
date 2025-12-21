@@ -5,7 +5,7 @@ import { useAuth } from "../hooks/useAuth";
 
 export default function VideoCall() {
   const { user } = useAuth();
-  const { currentCall, endCall, socket: globalSocket, callType, stopRingtone, callAccepted } = useAppel();
+  const { currentCall, endCall, socket: globalSocket, callType, stopRingtone, callAccepted, setCallAccepted } = useAppel();
   
   const [status, setStatus] = useState("Initialisation...");
   const [isMuted, setIsMuted] = useState(false);
@@ -104,7 +104,8 @@ export default function VideoCall() {
           globalSocket.emit("ice-candidate", {
             conversationId: currentCall.conversation?._id,
             candidate: event.candidate,
-            toUserId: currentCall.targetUserId
+            toUserId: currentCall.targetUserId,
+            callId: currentCall.callId
           });
         }
       } else {
@@ -161,8 +162,12 @@ export default function VideoCall() {
   useEffect(() => {
     if (!globalSocket) return;
 
-    const handleOffer = async ({ sdp, fromUserId }) => {
-      console.log("📨 OFFER reçu de:", fromUserId);
+    const handleOffer = async ({ sdp, fromUserId, callId }) => {
+      console.log("📨 OFFER reçu de:", fromUserId, "callId:", callId);
+      if (callId && currentCall.callId && callId !== currentCall.callId) {
+        console.log('⚠️ OFFER pour un autre callId, ignore');
+        return;
+      }
       
       if (!pcRef.current) {
         console.log("🔗 Création PeerConnection car pas encore créée");
@@ -196,7 +201,8 @@ export default function VideoCall() {
         globalSocket.emit("answer", {
           conversationId: currentCall.conversation?._id,
           sdp: answer,
-          toUserId: fromUserId
+          toUserId: fromUserId,
+          callId: currentCall.callId
         });
         
         setStatus("Connexion établie - En attente de la vidéo...");
@@ -206,8 +212,12 @@ export default function VideoCall() {
       }
     };
 
-    const handleAnswer = async ({ sdp, fromUserId }) => {
-      console.log("📥 ANSWER reçu de:", fromUserId);
+    const handleAnswer = async ({ sdp, fromUserId, callId }) => {
+      console.log("📥 ANSWER reçu de:", fromUserId, "callId:", callId);
+      if (callId && currentCall.callId && callId !== currentCall.callId) {
+        console.log('⚠️ ANSWER pour un autre callId, ignore');
+        return;
+      }
       if (!pcRef.current) {
         console.error("❌ PC pas initialisée pour ANSWER");
         return;
@@ -329,6 +339,23 @@ export default function VideoCall() {
         // Créer PC
         createPeerConnection();
 
+        // Si on est callee (isInitiator === false) : notifier le serveur qu'on est prêt
+        if (!currentCall.isInitiator) {
+          try {
+            if (globalSocket?.connected) {
+              console.log('📨 Callee prêt - envoi answer-call au serveur (video)');
+              globalSocket.emit('answer-call', {
+                conversationId: currentCall.conversation?._id,
+                fromUserId: currentCall.targetUserId,
+                callId: currentCall.callId
+              });
+              setCallAccepted(true);
+            }
+          } catch (e) {
+            console.warn('Erreur émission answer-call depuis callee (video):', e);
+          }
+        }
+
         // Si initiateur, envoyer OFFER (seul cas où l'appel a été accepté)
         if (currentCall.isInitiator) {
           console.log("📤 Création OFFER");
@@ -353,7 +380,8 @@ export default function VideoCall() {
           globalSocket.emit("offer", {
             conversationId: currentCall.conversation?._id,
             sdp: offer,
-            toUserId: currentCall.targetUserId
+            toUserId: currentCall.targetUserId,
+            callId: currentCall.callId
           });
         } else {
           console.log("📥 En attente d'OFFER");

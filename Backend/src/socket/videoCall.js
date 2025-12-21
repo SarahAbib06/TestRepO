@@ -61,7 +61,7 @@ export default function setupVideoCall(io) {
     }
 
     // ÉVÉNEMENT POUR INITIER UN APPEL À PARTIR D'UNE CONVERSATION
-    socket.on("initiate-call", async ({ conversationId, callType = "video" }) => {
+    socket.on("initiate-call", async ({ conversationId, callType = "video", callId }) => {
       try {
         const userId = socket.userId;
         if (!userId) {
@@ -129,6 +129,7 @@ export default function setupVideoCall(io) {
           conversationId,
           conversationName: conversation.type === "private" ? null : conversation.groupName,
           callType,
+          callId,
           timestamp: new Date()
         });
 
@@ -136,7 +137,8 @@ export default function setupVideoCall(io) {
         socket.emit("call-initiated", {
           targetUserId: otherParticipantId,
           conversationId,
-          callType
+          callType,
+          callId
         });
 
         console.log("Appel initié vers:", otherParticipantId);
@@ -148,7 +150,7 @@ export default function setupVideoCall(io) {
     });
 
     // ÉVÉNEMENT POUR RÉPONDRE À UN APPEL
-    socket.on("answer-call", async ({ conversationId, fromUserId }) => {
+    socket.on("answer-call", async ({ conversationId, fromUserId, callId }) => {
       try {
         const userId = socket.userId;
         const targetSocket = users[fromUserId];
@@ -157,7 +159,8 @@ export default function setupVideoCall(io) {
           io.to(targetSocket).emit("call-answered", {
             fromUserId: userId,
             fromUsername: socket.username,
-            conversationId
+            conversationId,
+            callId
           });
           console.log("Appel accepté:", { fromUserId, toUserId: userId });
         }
@@ -167,7 +170,7 @@ export default function setupVideoCall(io) {
     });
 
     // ÉVÉNEMENT POUR REFUSER UN APPEL
-    socket.on("reject-call", ({ conversationId, fromUserId }) => {
+    socket.on("reject-call", ({ conversationId, fromUserId, callId }) => {
       const userId = socket.userId;
       const targetSocket = users[fromUserId];
       
@@ -175,14 +178,15 @@ export default function setupVideoCall(io) {
         io.to(targetSocket).emit("call-rejected", {
           fromUserId: userId,
           fromUsername: socket.username,
-          conversationId
+          conversationId,
+          callId
         });
         console.log("Appel refusé:", { fromUserId, toUserId: userId });
       }
     });
 
     // ÉVÉNEMENT POUR ANNULER UN APPEL (quand l'appelant raccroche avant réponse)
-    socket.on("cancel-call", ({ conversationId, toUserId }) => {
+    socket.on("cancel-call", ({ conversationId, toUserId, callId }) => {
       const userId = socket.userId;
       const targetSocket = users[toUserId];
       
@@ -190,37 +194,53 @@ export default function setupVideoCall(io) {
         io.to(targetSocket).emit("call-cancelled", {
           fromUserId: userId,
           fromUsername: socket.username,
-          conversationId
+          conversationId,
+          callId
         });
         console.log("Appel annulé:", { fromUserId: userId, toUserId });
       }
     });
 
     // OFFER (WebRTC)
-    socket.on("offer", ({ conversationId, sdp, toUserId }) => {
+    socket.on("offer", async ({ conversationId, sdp, toUserId, callId }) => {
       try {
-        if (!toUserId || !users[toUserId]) {
-          console.warn("⚠️ Tentative d'envoi d'OFFER - Vérification:");
-          console.warn("  toUserId:", toUserId);
-          console.warn("  users[toUserId]:", users[toUserId]);
+        const userId = socket.userId;
+
+        // Si toUserId absent ou pointe vers soi-même ou socket non trouvé,
+        // tenter de récupérer l'autre participant via la conversation.
+        let resolvedToUserId = toUserId;
+        if (!toUserId || toUserId === userId || !users[toUserId]) {
+          try {
+            const conv = await Conversation.findById(conversationId);
+            if (conv) {
+              const other = conv.Id_participant.find(p => p.toString() !== userId.toString());
+              if (other) resolvedToUserId = other.toString();
+            }
+          } catch (e) {
+            console.warn('Impossible de résoudre toUserId depuis la conversation:', e.message);
+          }
+        }
+
+        if (!resolvedToUserId || !users[resolvedToUserId]) {
+          console.warn("⚠️ OFFER: Utilisateur cible introuvable après résolution:", { originalToUserId: toUserId, resolvedToUserId });
           console.warn("  Users connectés:", Object.keys(users));
           return socket.emit("call-error", { message: "Utilisateur cible non connecté" });
         }
 
-        const userId = socket.userId;
-        const targetSocket = users[toUserId];
+        const targetSocket = users[resolvedToUserId];
         console.log("📤 Envoi OFFER:", {
           fromUserId: userId,
-          toUserId: toUserId,
+          toUserId: resolvedToUserId,
           targetSocket: targetSocket
         });
         io.to(targetSocket).emit("offer", { 
           fromUserId: userId, 
           fromUsername: socket.username,
           conversationId,
-          sdp 
+          sdp,
+          callId
         });
-        console.log("✅ Offer envoyé à:", toUserId);
+        console.log("✅ Offer envoyé à:", resolvedToUserId);
       } catch (error) {
         console.error("❌ Erreur lors de l'envoi de l'OFFER:", error);
         socket.emit("call-error", { message: "Erreur lors de l'envoi de l'OFFER" });
@@ -228,53 +248,79 @@ export default function setupVideoCall(io) {
     });
 
     // ANSWER (WebRTC)
-    socket.on("answer", ({ conversationId, sdp, toUserId }) => {
+    socket.on("answer", async ({ conversationId, sdp, toUserId, callId }) => {
       try {
-        if (!toUserId || !users[toUserId]) {
-          console.warn("⚠️ Tentative d'envoi d'ANSWER - Vérification:");
-          console.warn("  toUserId:", toUserId);
-          console.warn("  users[toUserId]:", users[toUserId]);
-          console.warn("  Users connectés:", Object.keys(users));
+        const userId = socket.userId;
+
+        let resolvedToUserId = toUserId;
+        if (!toUserId || toUserId === userId || !users[toUserId]) {
+          try {
+            const conv = await Conversation.findById(conversationId);
+            if (conv) {
+              const other = conv.Id_participant.find(p => p.toString() !== userId.toString());
+              if (other) resolvedToUserId = other.toString();
+            }
+          } catch (e) {
+            console.warn('Impossible de résoudre toUserId depuis la conversation (ANSWER):', e.message);
+          }
+        }
+
+        if (!resolvedToUserId || !users[resolvedToUserId]) {
+          console.warn("⚠️ ANSWER: Utilisateur cible introuvable après résolution:", { originalToUserId: toUserId, resolvedToUserId });
           return;
         }
 
-        const userId = socket.userId;
-        const targetSocket = users[toUserId];
+        const targetSocket = users[resolvedToUserId];
         console.log("📥 Envoi ANSWER:", {
           fromUserId: userId,
-          toUserId: toUserId,
+          toUserId: resolvedToUserId,
           targetSocket: targetSocket
         });
         io.to(targetSocket).emit("answer", { 
           sdp, 
           fromUserId: userId,
           fromUsername: socket.username,
-          conversationId 
+          conversationId,
+          callId
         });
-        console.log("✅ Answer envoyé à:", toUserId);
+        console.log("✅ Answer envoyé à:", resolvedToUserId);
       } catch (error) {
         console.error("❌ Erreur lors de l'envoi de l'ANSWER:", error);
       }
     });
 
     // ICE CANDIDATE (WebRTC)
-    socket.on("ice-candidate", ({ conversationId, candidate, toUserId }) => {
+    socket.on("ice-candidate", async ({ conversationId, candidate, toUserId, callId }) => {
       try {
-        if (!toUserId || !users[toUserId] || !candidate) {
-          if (!toUserId) console.warn("⚠️ ICE: toUserId manquant");
-          if (!users[toUserId]) console.warn("⚠️ ICE: Utilisateur", toUserId, "pas connecté");
+        const userId = socket.userId;
+
+        let resolvedToUserId = toUserId;
+        if (!toUserId || toUserId === userId || !users[toUserId]) {
+          try {
+            const conv = await Conversation.findById(conversationId);
+            if (conv) {
+              const other = conv.Id_participant.find(p => p.toString() !== userId.toString());
+              if (other) resolvedToUserId = other.toString();
+            }
+          } catch (e) {
+            console.warn('Impossible de résoudre toUserId depuis la conversation (ICE):', e.message);
+          }
+        }
+
+        if (!resolvedToUserId || !users[resolvedToUserId] || !candidate) {
           if (!candidate) console.warn("⚠️ ICE: candidate manquant");
+          console.warn("⚠️ ICE: Utilisateur cible introuvable après résolution:", { originalToUserId: toUserId, resolvedToUserId });
           return;
         }
 
-        const userId = socket.userId;
-        const targetSocket = users[toUserId];
-        console.log("🧊 Relais ICE candidate de", userId, "vers", toUserId);
+        const targetSocket = users[resolvedToUserId];
+        console.log("🧊 Relais ICE candidate de", userId, "vers", resolvedToUserId);
         io.to(targetSocket).emit("ice-candidate", { 
           candidate, 
           fromUserId: userId,
           fromUsername: socket.username,
-          conversationId 
+          conversationId,
+          callId
         });
       } catch (error) {
         console.error("❌ Erreur lors de l'envoi du ICE candidate:", error);
@@ -282,7 +328,7 @@ export default function setupVideoCall(io) {
     });
 
     // Raccrocher
-    socket.on("hang-up", ({ conversationId, toUserId }) => {
+    socket.on("hang-up", ({ conversationId, toUserId, callId }) => {
       try {
         const userId = socket.userId;
         const targetUserId = toUserId || Object.keys(users).find(uid => {
@@ -295,7 +341,8 @@ export default function setupVideoCall(io) {
           io.to(targetSocket).emit("hang-up", { 
             fromUserId: userId,
             fromUsername: socket.username,
-            conversationId 
+            conversationId,
+            callId
           });
           console.log("Appel raccroché:", { fromUserId: userId, toUserId: targetUserId });
         }

@@ -5,7 +5,7 @@ import { useAuth } from "../hooks/useAuth";
 
 export default function AudioCall() {
   const { user } = useAuth();
-  const { currentCall, endCall, socket: globalSocket, setCurrentCall, stopRingtone, callType, callAccepted } = useAppel();
+  const { currentCall, endCall, socket: globalSocket, setCurrentCall, stopRingtone, callType, callAccepted, setCallAccepted } = useAppel();
   
   const [status, setStatus] = useState(currentCall?.isInitiator ? "Appel en cours..." : "Appel accepté");
   const [isMuted, setIsMuted] = useState(false);
@@ -82,7 +82,8 @@ export default function AudioCall() {
     if (globalSocket?.connected) {
       globalSocket.emit("hang-up", {
         conversationId: currentCall.conversation?._id,
-        toUserId: currentCall.targetUserId
+        toUserId: currentCall.targetUserId,
+        callId: currentCall.callId
       });
     }
     
@@ -164,7 +165,8 @@ export default function AudioCall() {
           globalSocket?.emit("ice-candidate", {
             conversationId: currentCall.conversation?._id,
             candidate: event.candidate,
-            toUserId: currentCall.targetUserId
+            toUserId: currentCall.targetUserId,
+            callId: currentCall.callId
           });
         }
       };
@@ -222,8 +224,12 @@ export default function AudioCall() {
     const socket = globalSocket;
     console.log("🔗 Configuration des écouteurs socket audio...");
 
-    const handleOffer = async ({ sdp, fromUserId }) => {
-      console.log("📨 OFFER reçue de:", fromUserId);
+    const handleOffer = async ({ sdp, fromUserId, callId }) => {
+      console.log("📨 OFFER reçue de:", fromUserId, "callId:", callId);
+      if (callId && currentCall.callId && callId !== currentCall.callId) {
+        console.log('⚠️ OFFER pour un autre callId, ignore');
+        return;
+      }
       
       // Attendre que la PeerConnection soit créée par initCall
       let retries = 0;
@@ -252,7 +258,8 @@ export default function AudioCall() {
         socket.emit("answer", {
           conversationId: currentCall.conversation?._id,
           sdp: answer,
-          toUserId: currentCall.targetUserId
+          toUserId: currentCall.targetUserId,
+          callId: currentCall.callId
         });
         
         setStatus("Appel établi");
@@ -263,8 +270,12 @@ export default function AudioCall() {
       }
     };
 
-    const handleAnswer = async ({ sdp, fromUserId }) => {
-      console.log("📥 ANSWER reçue de:", fromUserId);
+    const handleAnswer = async ({ sdp, fromUserId, callId }) => {
+      console.log("📥 ANSWER reçue de:", fromUserId, "callId:", callId);
+      if (callId && currentCall.callId && callId !== currentCall.callId) {
+        console.log('⚠️ ANSWER pour un autre callId, ignore');
+        return;
+      }
       
       if (!pcRef.current) {
         console.error("❌ PeerConnection non initialisée");
@@ -286,7 +297,11 @@ export default function AudioCall() {
       }
     };
 
-    const handleIceCandidate = async ({ candidate, fromUserId }) => {
+    const handleIceCandidate = async ({ candidate, fromUserId, callId }) => {
+      if (callId && currentCall.callId && callId !== currentCall.callId) {
+        console.log('⚠️ ICE candidate pour un autre callId, ignore');
+        return;
+      }
       if (!candidate) return;
       
       try {
@@ -377,6 +392,25 @@ export default function AudioCall() {
 
         createPeerConnection();
 
+        // Si on est callee (isInitiator === false) : une fois la PeerConnection et
+        // le stream locaux prêts, on notifie le serveur qu'on est prêt (answer-call)
+        if (!currentCall.isInitiator) {
+          try {
+            if (globalSocket?.connected) {
+              console.log('📨 Callee prêt - envoi answer-call au serveur');
+              globalSocket.emit('answer-call', {
+                conversationId: currentCall.conversation?._id,
+                fromUserId: currentCall.targetUserId,
+                callId: currentCall.callId
+              });
+              // Marquer localement que l'appel est accepté/ready
+              setCallAccepted(true);
+            }
+          } catch (e) {
+            console.warn('Erreur émission answer-call depuis callee:', e);
+          }
+        }
+
         // Si on est l'initiateur, créer et envoyer une OFFER
         if (currentCall.isInitiator && pcRef.current) {
           console.log("📞 Création de l'OFFER (initiateur audio)...");
@@ -405,7 +439,8 @@ export default function AudioCall() {
             globalSocket.emit("offer", {
               conversationId: currentCall.conversation?._id,
               sdp: offer,
-              toUserId: currentCall.targetUserId
+              toUserId: currentCall.targetUserId,
+              callId: currentCall.callId
             });
             
             setStatus(`Appel vocal vers ${currentCall.targetUsername || "Utilisateur"}...`);
