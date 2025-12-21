@@ -65,10 +65,16 @@ export const AppelProvider = ({ children }) => {
     // Appel refusé
     socketRef.current.on('call-rejected', (data) => {
       console.log('❌ Appel refusé:', data);
+      // Nettoyage si l'appel rejeté correspond à l'appel courant
+      const active = currentCallRef.current;
+      if (active && data.callId && active.callId && data.callId === active.callId) {
+        console.log('🧹 call-rejected correspond au currentCall actif — nettoyage');
+        setCurrentCall(null);
+        setCallAccepted(false);
+        stopRingtone();
+      }
       setShowCallModal(false);
       setIncomingCall(null);
-      setCallAccepted(false);
-      stopRingtone();
     });
 
     // Appel annulé
@@ -77,6 +83,27 @@ export const AppelProvider = ({ children }) => {
       if (incomingCall?.fromUserId === data.fromUserId) {
         setShowCallModal(false);
         setIncomingCall(null);
+        setCallAccepted(false);
+        stopRingtone();
+      }
+    });
+
+    // Raccroché (relay depuis serveur)
+    socketRef.current.on('hang-up', (data) => {
+      console.log('📴 Hang-up reçu:', data);
+      const active = currentCallRef.current;
+      if (active && data.callId && active.callId && data.callId === active.callId) {
+        console.log('🧹 hang-up correspond au currentCall actif — nettoyage');
+        setCurrentCall(null);
+        setIncomingCall(null);
+        setShowCallModal(false);
+        setCallAccepted(false);
+        stopRingtone();
+      } else if (!data.callId) {
+        // Best-effort cleanup si pas de callId fourni
+        setCurrentCall(null);
+        setIncomingCall(null);
+        setShowCallModal(false);
         setCallAccepted(false);
         stopRingtone();
       }
@@ -234,6 +261,8 @@ export const AppelProvider = ({ children }) => {
     setShowCallModal(false);
     setIncomingCall(null);
     setCallAccepted(false);
+    // Si un composant d'appel est déjà initialisé, forcer le nettoyage
+    setCurrentCall(null);
   }, [incomingCall, user]);
 
   const endCall = useCallback(() => {

@@ -328,23 +328,48 @@ export default function setupVideoCall(io) {
     });
 
     // Raccrocher
-    socket.on("hang-up", ({ conversationId, toUserId, callId }) => {
+    socket.on("hang-up", async ({ conversationId, toUserId, callId }) => {
       try {
         const userId = socket.userId;
-        const targetUserId = toUserId || Object.keys(users).find(uid => {
-          // Si on n'a pas toUserId, chercher l'autre participant dans la conversation
-          return uid !== userId;
-        });
-        
-        const targetSocket = users[targetUserId];
-        if (targetSocket) {
-          io.to(targetSocket).emit("hang-up", { 
-            fromUserId: userId,
-            fromUsername: socket.username,
-            conversationId,
-            callId
-          });
-          console.log("Appel raccroché:", { fromUserId: userId, toUserId: targetUserId });
+
+        // Déterminer la liste des destinataires: si conversationId fourni,
+        // notifier tous les participants sauf l'émetteur. Sinon, utiliser toUserId.
+        let targetUserIds = [];
+
+        if (conversationId) {
+          try {
+            const conv = await Conversation.findById(conversationId);
+            if (conv && conv.Id_participant && conv.Id_participant.length) {
+              targetUserIds = conv.Id_participant.map(p => p.toString()).filter(id => id !== userId);
+            }
+          } catch (e) {
+            console.warn('Impossible de récupérer la conversation pour hang-up:', e.message);
+          }
+        }
+
+        if (toUserId) {
+          // garantir unicité
+          if (!targetUserIds.includes(toUserId) && toUserId !== userId) targetUserIds.push(toUserId);
+        }
+
+        // Si toujours vide, tenter une résolution simple
+        if (targetUserIds.length === 0) {
+          const fallback = Object.keys(users).find(uid => uid !== userId);
+          if (fallback) targetUserIds.push(fallback);
+        }
+
+        // Émettre hang-up à chaque socket cible connecté
+        for (const tid of targetUserIds) {
+          const targetSocket = users[tid];
+          if (targetSocket) {
+            io.to(targetSocket).emit("hang-up", {
+              fromUserId: userId,
+              fromUsername: socket.username,
+              conversationId,
+              callId
+            });
+            console.log("Appel raccroché (relay):", { fromUserId: userId, toUserId: tid });
+          }
         }
 
         // Si l'appelant partageait son écran → libérer
