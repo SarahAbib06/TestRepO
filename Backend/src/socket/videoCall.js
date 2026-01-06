@@ -153,8 +153,14 @@ export default function setupVideoCall(io) {
     socket.on("answer-call", async ({ conversationId, fromUserId, callId }) => {
       try {
         const userId = socket.userId;
-        console.log('📥 answer-call reçu:', { fromUserId, conversationId, callId, userId });
+        console.log('📥 answer-call reçu (destinataire prêt):', { 
+          fromUserId, 
+          conversationId, 
+          callId, 
+          userId 
+        });
 
+        // 1. Notifier l'appelant que le destinataire a accepté
         let targetSocketId = users[fromUserId];
         if (!targetSocketId) {
           console.warn('⚠️ answer-call: targetSocket introuvable pour', fromUserId, '- tentative résolution via conversation');
@@ -179,7 +185,7 @@ export default function setupVideoCall(io) {
             conversationId,
             callId
           });
-          console.log("Appel accepté relayé:", { toSocket: targetSocketId, toUserId: fromUserId, fromUserId: userId, callId });
+          console.log("✅ call-answered envoyé à:", { toSocket: targetSocketId, toUserId: fromUserId, fromUserId: userId, callId });
         } else if (targetSocketId === socket.id) {
           console.warn('⚠️ answer-call cible est le même socket que l\'émetteur, ignoré');
         } else {
@@ -187,6 +193,29 @@ export default function setupVideoCall(io) {
         }
       } catch (error) {
         console.error("Erreur answer-call:", error);
+      }
+    });
+
+    // 🆕 NOUVEL ÉVÉNEMENT: call-ready (le destinataire est prêt pour WebRTC)
+    socket.on("call-ready", async ({ conversationId, fromUserId, callId }) => {
+      try {
+        const userId = socket.userId;
+        console.log('🎯 call-ready reçu (destinataire prêt pour WebRTC):', { fromUserId, conversationId, callId, userId });
+
+        const targetSocketId = users[fromUserId];
+        if (targetSocketId && targetSocketId !== socket.id) {
+          io.to(targetSocketId).emit("call-ready", {
+            fromUserId: userId,
+            fromUsername: socket.username,
+            conversationId,
+            callId
+          });
+          console.log("✅ call-ready relayé à:", fromUserId);
+        } else if (!targetSocketId) {
+          console.warn('⚠️ call-ready: socket cible non trouvé pour', fromUserId);
+        }
+      } catch (error) {
+        console.error("❌ Erreur call-ready:", error);
       }
     });
 
@@ -254,14 +283,18 @@ export default function setupVideoCall(io) {
           toUserId: resolvedToUserId,
           targetSocket: targetSocket
         });
-        io.to(targetSocket).emit("offer", { 
-          fromUserId: userId, 
-          fromUsername: socket.username,
-          conversationId,
-          sdp,
-          callId
-        });
-        console.log("✅ Offer envoyé à:", resolvedToUserId);
+        if (targetSocket === socket.id) {
+          console.warn('⚠️ OFFER cible est le même socket que l\'émetteur, émission ignorée');
+        } else {
+          io.to(targetSocket).emit("offer", { 
+            fromUserId: userId, 
+            fromUsername: socket.username,
+            conversationId,
+            sdp,
+            callId
+          });
+          console.log("✅ Offer envoyé à:", resolvedToUserId);
+        }
       } catch (error) {
         console.error("❌ Erreur lors de l'envoi de l'OFFER:", error);
         socket.emit("call-error", { message: "Erreur lors de l'envoi de l'OFFER" });
@@ -297,14 +330,18 @@ export default function setupVideoCall(io) {
           toUserId: resolvedToUserId,
           targetSocket: targetSocket
         });
-        io.to(targetSocket).emit("answer", { 
-          sdp, 
-          fromUserId: userId,
-          fromUsername: socket.username,
-          conversationId,
-          callId
-        });
-        console.log("✅ Answer envoyé à:", resolvedToUserId);
+        if (targetSocket === socket.id) {
+          console.warn('⚠️ ANSWER cible est le même socket que l\'émetteur, émission ignorée');
+        } else {
+          io.to(targetSocket).emit("answer", { 
+            sdp, 
+            fromUserId: userId,
+            fromUsername: socket.username,
+            conversationId,
+            callId
+          });
+          console.log("✅ Answer envoyé à:", resolvedToUserId);
+        }
       } catch (error) {
         console.error("❌ Erreur lors de l'envoi de l'ANSWER:", error);
       }
@@ -336,13 +373,17 @@ export default function setupVideoCall(io) {
 
         const targetSocket = users[resolvedToUserId];
         console.log("🧊 Relais ICE candidate de", userId, "vers", resolvedToUserId);
-        io.to(targetSocket).emit("ice-candidate", { 
-          candidate, 
-          fromUserId: userId,
-          fromUsername: socket.username,
-          conversationId,
-          callId
-        });
+        if (targetSocket === socket.id) {
+          console.warn('⚠️ ICE relay cible est le même socket que l\'émetteur, émission ignorée');
+        } else {
+          io.to(targetSocket).emit("ice-candidate", { 
+            candidate, 
+            fromUserId: userId,
+            fromUsername: socket.username,
+            conversationId,
+            callId
+          });
+        }
       } catch (error) {
         console.error("❌ Erreur lors de l'envoi du ICE candidate:", error);
       }

@@ -14,6 +14,7 @@ export const AppelProvider = ({ children }) => {
   const [showCallModal, setShowCallModal] = useState(false);
   const [callType, setCallType] = useState('video'); // 'video' ou 'audio'
   const [callAccepted, setCallAccepted] = useState(false); // indique si l'appel a été accepté par la cible
+  const [callState, setCallState] = useState('idle'); // idle, initiating, ringing, connecting, connected, ended
   const socketRef = React.useRef(null);
   const ringtoneRef = React.useRef(null);
   const currentCallRef = React.useRef(null);
@@ -31,7 +32,8 @@ export const AppelProvider = ({ children }) => {
       auth: { token },
       transports: ['websocket', 'polling'],
       reconnection: true,
-      reconnectionAttempts: 5
+      reconnectionAttempts: 5,
+      reconnectionDelay: 1000
     });
 
     socketRef.current.on('connect', () => {
@@ -43,6 +45,7 @@ export const AppelProvider = ({ children }) => {
       console.log('📞 Appel entrant reçu:', data);
       setIncomingCall(data);
       setShowCallModal(true);
+      setCallState('ringing');
       
       // Jouer le son d'appel
       playRingtone();
@@ -51,6 +54,8 @@ export const AppelProvider = ({ children }) => {
     // Appel accepté (notification UI : la cible a accepté l'appel)
     socketRef.current.on('call-answered', (data) => {
       console.log('✅ Appel accepté (notif):', data);
+      setCallState('connecting');
+      
       // Vérifier callId correspond en utilisant la ref à jour
       const activeCall = currentCallRef.current;
       if (activeCall && data.callId && activeCall.callId && data.callId === activeCall.callId) {
@@ -62,15 +67,29 @@ export const AppelProvider = ({ children }) => {
       }
     });
 
+    // Destinataire prêt pour WebRTC (NOUVEAU ÉVÉNEMENT)
+    socketRef.current.on('call-ready', (data) => {
+      console.log('🔔 AppelContext: call-ready reçu:', data);
+      setCallState('connecting');
+      
+      const activeCall = currentCallRef.current;
+      if (activeCall && data.callId === activeCall.callId) {
+        // L'appelant peut maintenant envoyer l'OFFER
+        // Cet événement sera capturé par VideoCall.jsx
+        console.log('✅ call-ready reçu pour l\'appel en cours');
+      } else {
+        console.log('⚠️ call-ready: pas de currentCall actif ou callId ne correspond pas', { dataCallId: data.callId, activeCallId: activeCall?.callId });
+      }
+    });
+
     // Appel refusé
     socketRef.current.on('call-rejected', (data) => {
       console.log('❌ Appel refusé:', data);
-      // Nettoyage si l'appel rejeté correspond à l'appel courant
       const active = currentCallRef.current;
       if (active && data.callId && active.callId && data.callId === active.callId) {
-        console.log('🧹 call-rejected correspond au currentCall actif — nettoyage');
         setCurrentCall(null);
         setCallAccepted(false);
+        setCallState('ended');
         stopRingtone();
       }
       setShowCallModal(false);
@@ -84,6 +103,7 @@ export const AppelProvider = ({ children }) => {
         setShowCallModal(false);
         setIncomingCall(null);
         setCallAccepted(false);
+        setCallState('ended');
         stopRingtone();
       }
     });
@@ -98,6 +118,7 @@ export const AppelProvider = ({ children }) => {
         setIncomingCall(null);
         setShowCallModal(false);
         setCallAccepted(false);
+        setCallState('ended');
         stopRingtone();
       } else if (!data.callId) {
         // Best-effort cleanup si pas de callId fourni
@@ -105,6 +126,7 @@ export const AppelProvider = ({ children }) => {
         setIncomingCall(null);
         setShowCallModal(false);
         setCallAccepted(false);
+        setCallState('ended');
         stopRingtone();
       }
     });
@@ -191,6 +213,8 @@ export const AppelProvider = ({ children }) => {
 
     // Définir l'appel en cours
     setCallType(type);
+    setCallState('initiating');
+    
     const callObject = {
       conversation,
       isInitiator: true,
@@ -233,13 +257,11 @@ export const AppelProvider = ({ children }) => {
       callId: incomingCall.callId,
       callType: incomingCall.callType || 'video'
     };
+    
     console.log('📋 Setting currentCall (incoming) avec isInitiator=false:', callObject);
     setCallType(incomingCall.callType || 'video');
+    setCallState('connecting');
     setCurrentCall(callObject);
-
-    // Ne PAS émettre answer-call ici : on attend que le composant d'appel (Audio/Video)
-    // ait préparé son PeerConnection et son stream. L'émission sera faite depuis
-    // le composant d'appel une fois prêt (évite la race entre accept et handlers).
     setShowCallModal(false);
     setIncomingCall(null);
   }, [incomingCall, user]);
@@ -261,6 +283,7 @@ export const AppelProvider = ({ children }) => {
     setShowCallModal(false);
     setIncomingCall(null);
     setCallAccepted(false);
+    setCallState('ended');
     // Si un composant d'appel est déjà initialisé, forcer le nettoyage
     setCurrentCall(null);
   }, [incomingCall, user]);
@@ -278,6 +301,8 @@ export const AppelProvider = ({ children }) => {
     setIncomingCall(null);
     setShowCallModal(false);
     setCallAccepted(false);
+    setCallState('ended');
+    stopRingtone();
   }, [currentCall, user]);
 
   const value = {
@@ -289,6 +314,8 @@ export const AppelProvider = ({ children }) => {
     setCallType,
     callAccepted,
     setCallAccepted,
+    callState,
+    setCallState,
     startCall,
     acceptIncomingCall,
     rejectIncomingCall,
